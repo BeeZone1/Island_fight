@@ -2,12 +2,27 @@
 import * as THREE from 'three';
 import { PLAYER, ISLANDS, CANNON } from '/shared/config.js';
 import { heightAt, seatPos } from '/shared/terrain.js';
+import { loadCharacter } from './assets.js';
 
 export const ANIM = { idle: 0, run: 1, air: 2, gun: 3 };
 
+// клипы Pirate Kit для наших состояний
+const CLIP = { [ANIM.idle]: 'Idle', [ANIM.run]: 'Run', [ANIM.air]: 'Jump_Idle', [ANIM.gun]: 'Idle' };
+const MODEL_HEIGHT = 2.25; // высота персонажа в метрах
+
 export class Character {
-  constructor(color, name) {
+  constructor(color, name, skinId) {
     this.group = new THREE.Group();
+    this.dead = false;
+    this.mixer = null;
+    // цветное кольцо под ногами — чтобы издалека отличать команды
+    const ring = new THREE.Mesh(new THREE.RingGeometry(0.75, 1.05, 32), new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.85, depthWrite: false }));
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.y = 0.08;
+    ring.renderOrder = 2;
+    this.group.add(ring);
+    this.ring = ring;
+    if (skinId) this.loadSkin(skinId); // асинхронно; до загрузки виден блочный человечек
     const shirt = new THREE.MeshStandardMaterial({ color, roughness: 0.7 });
     const skin = new THREE.MeshStandardMaterial({ color: 0xf1c27d, roughness: 0.8 });
     const pants = new THREE.MeshStandardMaterial({ color: 0x2c3e50, roughness: 0.8 });
@@ -52,7 +67,71 @@ export class Character {
     }
   }
 
+  async loadSkin(skin) {
+    try {
+      const { scene, animations } = await loadCharacter(skin);
+      const box = new THREE.Box3().setFromObject(scene);
+      scene.scale.setScalar(MODEL_HEIGHT / Math.max(0.1, box.max.y - box.min.y));
+      this.group.remove(this.body);
+      this.body = scene;
+      this.group.add(scene);
+      this.mixer = new THREE.AnimationMixer(scene);
+      this.actions = {};
+      for (const clip of animations) this.actions[clip.name] = this.mixer.clipAction(clip);
+      for (const n of ['Death', 'HitReact', 'Wave', 'Jump_Land']) {
+        const a = this.actions[n];
+        if (!a) continue;
+        a.setLoop(THREE.LoopOnce, 1);
+        a.clampWhenFinished = n === 'Death';
+      }
+      this.mixer.addEventListener('finished', (e) => {
+        if (e.action === this.oneShot) {
+          this.oneShot = null;
+          if (!this.dead) this.fadeTo(this.base, 0.15, true);
+        }
+      });
+      this.current = null;
+      this.fadeTo(this.dead ? 'Death' : 'Idle', 0);
+    } catch (e) {
+      console.warn('Не удалось загрузить персонажа', skin, e);
+    }
+  }
+
+  fadeTo(name, dur = 0.2, force = false) {
+    const a = this.actions?.[name];
+    if (!a || (this.current === a && !force)) return;
+    a.reset().setEffectiveWeight(1).fadeIn(dur).play();
+    if (this.current && this.current !== a) this.current.fadeOut(dur);
+    this.current = a;
+  }
+
+  /** Одноразовая анимация поверх цикла (удар, прыжок, победа). */
+  playOnce(name) {
+    if (!this.actions?.[name] || this.dead) return;
+    this.oneShot = this.actions[name];
+    this.fadeTo(name, 0.1, true);
+  }
+
+  setDead(dead) {
+    if (dead === this.dead) return;
+    this.dead = dead;
+    this.ring.visible = !dead;
+    if (this.tag) this.tag.visible = !dead;
+    if (this.mixer) this.fadeTo(dead ? 'Death' : 'Idle', 0.15, true);
+    else this.body.rotation.x = dead ? -Math.PI / 2 : 0;
+  }
+
   animate(anim, dt, speed = 1) {
+    if (this.mixer) {
+      if (!this.dead && !this.oneShot) {
+        this.base = CLIP[anim] ?? 'Idle';
+        this.fadeTo(this.base);
+        if (this.current) this.current.timeScale = anim === ANIM.run ? THREE.MathUtils.clamp(speed, 0.7, 1.4) : 1;
+      }
+      this.mixer.update(dt);
+      return;
+    }
+    if (this.dead) return;
     if (anim === ANIM.run) this.phase += dt * 11 * speed;
     else this.phase *= Math.pow(0.001, dt);
     const s = Math.sin(this.phase);

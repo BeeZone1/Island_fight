@@ -12,9 +12,17 @@ h1 { margin: 0 0 4px; font-size: 38px; letter-spacing: 1px; }
 label { display: block; margin-bottom: 12px; font-size: 13px; opacity: .9; }
 input { display: block; width: 100%; margin-top: 4px; padding: 10px 12px; font-size: 16px; border-radius: 8px; border: 1px solid #345; background: #0b1520; color: #fff; outline: none; }
 input:focus { border-color: #4aa3ff; }
+select { display: block; width: 100%; margin-top: 4px; padding: 10px 12px; font-size: 16px; border-radius: 8px; border: 1px solid #345; background: #0b1520; color: #fff; }
+label.inline { margin-top: 10px; }
+.slot .sk { opacity: .6; font-size: 13px; margin-left: 6px; }
 button { cursor: pointer; padding: 11px 20px; font-size: 16px; font-weight: 600; border: none; border-radius: 8px; background: linear-gradient(#ffb02e, #f08a00); color: #231400; }
 button:hover { filter: brightness(1.1); }
 button.secondary { background: #24384d; color: #fff; }
+button.danger { background: #8e2a2a; color: #fff; }
+.pause-panel { width: min(420px, 92vw); display: flex; flex-direction: column; gap: 10px; text-align: center; }
+.pause-panel h2 { margin: 0; font-size: 30px; }
+.pause-panel .sub { margin: 0 0 6px; }
+.note { margin: 0; font-size: 12px; opacity: .6; }
 button.small { padding: 4px 10px; font-size: 12px; background: #24384d; color: #fff; margin-left: 8px; }
 .error { color: #ff6b6b; margin-top: 10px; min-height: 18px; }
 .row { display: flex; gap: 10px; margin-top: 14px; }

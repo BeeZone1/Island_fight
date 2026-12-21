@@ -3,15 +3,18 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
 import { Game } from './game.js';
-import { TICK_RATE, MAX_PLAYERS } from '../shared/config.js';
+import { TICK_RATE, MAX_PLAYERS, SKINS } from '../shared/config.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PORT = Number(process.env.PORT) || 3000;
 const ALLOWED = ['/client/', '/shared/', '/node_modules/three/build/', '/node_modules/three/examples/jsm/'];
-const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css', '.json': 'application/json', '.png': 'image/png', '.ico': 'image/x-icon' };
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css', '.json': 'application/json', '.png': 'image/png', '.ico': 'image/x-icon', '.gltf': 'model/gltf+json', '.bin': 'application/octet-stream' };
+const GZIP = new Set(['.html', '.js', '.css', '.json', '.gltf', '.bin']);
+const gzCache = new Map(); // файл -> { mtime, data }
 
 const server = http.createServer((req, res) => {
   let url = decodeURIComponent(new URL(req.url, 'http://x').pathname);
@@ -21,10 +24,23 @@ const server = http.createServer((req, res) => {
     res.writeHead(404).end('Not found');
     return;
   }
-  fs.readFile(file, (err, data) => {
-    if (err) return res.writeHead(404).end('Not found');
-    res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
-    res.end(data);
+  fs.stat(file, (err, st) => {
+    if (err || !st.isFile()) return res.writeHead(404).end('Not found');
+    const ext = path.extname(file);
+    // no-cache + Last-Modified: браузер каждый раз сверяется с сервером и получает 304,
+    // если файл не менялся, — после обновления моделей никто не застрянет на старых
+    const lastMod = new Date(Math.floor(st.mtimeMs / 1000) * 1000).toUTCString();
+    if (req.headers['if-modified-since'] === lastMod) return res.writeHead(304).end();
+    const headers = { 'Content-Type': MIME[ext] || 'application/octet-stream', 'Cache-Control': 'no-cache', 'Last-Modified': lastMod };
+    const gz = GZIP.has(ext) && /\bgzip\b/.test(req.headers['accept-encoding'] || '');
+    fs.readFile(file, (err2, data) => {
+      if (err2) return res.writeHead(404).end('Not found');
+      if (!gz) return res.writeHead(200, headers).end(data);
+      // сжимаем один раз и кешируем в памяти (модели в base64 сжимаются в ~4 раза)
+      let c = gzCache.get(file);
+      if (!c || c.mtime !== st.mtimeMs) gzCache.set(file, (c = { mtime: st.mtimeMs, data: zlib.gzipSync(data, { level: 6 }) }));
+      res.writeHead(200, { ...headers, 'Content-Encoding': 'gzip', Vary: 'Accept-Encoding' }).end(c.data);
+    });
   });
 });
 
@@ -63,7 +79,7 @@ class Room {
       code: this.code,
       phase: this.phase,
       countdown: Math.ceil(this.countdown),
-      slots: this.slots.map((s) => (s ? { name: s.name, isBot: s.isBot, rematch: !!s.rematch } : null)),
+      slots: this.slots.map((s) => (s ? { name: s.name, isBot: s.isBot, rematch: !!s.rematch, skin: s.skin } : null)),
     };
   }
 
@@ -71,7 +87,15 @@ class Room {
     this.broadcast(this.lobbyState());
   }
 
-  join(client, name) {
+  /** Свободный персонаж: предпочтительный, иначе первый не занятый другими. */
+  pickSkin(want, except = null) {
+    const used = new Set(this.slots.filter((s) => s && s !== except).map((s) => s.skin));
+    if (SKINS.some((k) => k.id === want) && !used.has(want)) return want;
+    const free = SKINS.filter((k) => !used.has(k.id));
+    return (free.length ? free[Math.floor(Math.random() * free.length)] : SKINS[0]).id;
+  }
+
+  join(client, name, skin) {
     if (this.phase === 'playing' || this.phase === 'countdown') return 'Игра в этой комнате уже идёт';
     const slot = this.slots.indexOf(null);
     if (slot < 0) return 'Комната заполнена (3 из 3)';
@@ -80,6 +104,7 @@ class Room {
     client.room = this;
     client.rematch = false;
     this.slots[slot] = client;
+    client.skin = this.pickSkin(skin, client);
     this.send(client, { type: 'welcome', slot, code: this.code });
     this.afterChange();
     return null;
@@ -91,7 +116,7 @@ class Room {
     if (slot < 0) return;
     const used = new Set(this.slots.filter(Boolean).map((s) => s.name));
     const name = BOT_NAMES.find((n) => !used.has(n)) ?? `Бот ${slot + 1}`;
-    this.slots[slot] = { id: nextClientId++, ws: null, name, isBot: true, slot, rematch: true };
+    this.slots[slot] = { id: nextClientId++, ws: null, name, isBot: true, slot, rematch: true, skin: this.pickSkin(null) };
     this.afterChange();
   }
 
@@ -139,7 +164,7 @@ class Room {
     this.phase = 'playing';
     for (const s of this.slots) s.rematch = false;
     this.game = new Game(this.slots.map((s) => ({ name: s.name, isBot: s.isBot })));
-    this.broadcast({ type: 'start', players: this.slots.map((s, i) => ({ s: i, name: s.name, isBot: s.isBot })), spawns: this.game.spawnInfo() });
+    this.broadcast({ type: 'start', players: this.slots.map((s, i) => ({ s: i, name: s.name, isBot: s.isBot, skin: s.skin })), spawns: this.game.spawnInfo() });
   }
 
   tick(dt) {
@@ -175,6 +200,12 @@ class Room {
         break;
       case 'rematch':
         this.rematch(client);
+        break;
+      case 'skin':
+        if (this.phase === 'lobby' || this.phase === 'over') {
+          client.skin = this.pickSkin(String(m.skin), client);
+          this.syncLobby();
+        }
         break;
       case 'pos':
         if (playing) g.onPos(client.slot, m);
@@ -219,7 +250,7 @@ wss.on('connection', (ws) => {
       if (!code) code = randomCode();
       let room = rooms.get(code);
       if (!room) rooms.set(code, (room = new Room(code)));
-      const err = room.join(client, m.name);
+      const err = room.join(client, m.name, String(m.skin ?? ''));
       if (err) {
         ws.send(JSON.stringify({ type: 'error', message: err }));
         if (!room.slots.some(Boolean)) rooms.delete(code);
@@ -228,6 +259,13 @@ wss.on('connection', (ws) => {
     }
     if (m.type === 'ping') {
       ws.send(JSON.stringify({ type: 'pong', t: m.t }));
+      return;
+    }
+    if (m.type === 'leave') {
+      // выход в главное меню: в бою персонаж выбывает, в лобби слот освобождается
+      client.room?.leave(client);
+      client.room = null;
+      client.slot = -1;
       return;
     }
     if (client.room) client.room.onMessage(client, m);

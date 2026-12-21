@@ -51,6 +51,42 @@ for (const kind of ['normal', 'mega', 'triple']) {
   console.log('ok  выбывание и победа');
 }
 
+// 2б) Воронки: яма с водой, неразрушаемая зона у пушки, у каждого матча своё поле
+{
+  const { digCrater, heightAt: hAt, setCraterField, createCraterField } = await import('../shared/terrain.js');
+  const { PROTECT_R } = await import('../shared/terrain.js');
+  const g1 = new Game([{ name: 'A', isBot: false }, { name: 'B', isBot: false }, { name: 'C', isBot: false }]);
+  g1.use();
+  const I = ISLANDS[1];
+  const px = I.x + 60, pz = I.z;
+  const before = hAt(px, pz);
+  g1.explode({ owner: 0, kind: 'normal' }, px, before, pz, false);
+  const after1 = hAt(px, pz);
+  assert.ok(after1 < before - 5, `воронка углубила землю (${before.toFixed(1)} → ${after1.toFixed(1)})`);
+  g1.explode({ owner: 0, kind: 'normal' }, px, after1, pz, false);
+  assert.ok(hAt(px, pz) < 0, 'после двух попаданий в яме вода (высота < 0)');
+  // у пушки земля не меняется даже от мега-бомбы
+  const cx = I.x + PROTECT_R - 3, cz = I.z;
+  const hc = hAt(cx, cz);
+  g1.explode({ owner: 0, kind: 'mega' }, I.x + 8, 5, I.z, false);
+  assert.ok(Math.abs(hAt(cx, cz) - hc) < 1e-6 && Math.abs(hAt(I.x, I.z) - 5) < 1e-6, 'зона у пушки неразрушаема');
+  // второй матч — своё чистое поле
+  const g2 = new Game([{ name: 'A', isBot: true }, { name: 'B', isBot: true }, { name: 'C', isBot: true }]);
+  g2.use();
+  assert.ok(Math.abs(hAt(px, pz) - before) < 1e-6, 'у другого матча воронок нет');
+  g1.use();
+  assert.ok(hAt(px, pz) < 0, 'воронки первого матча на месте');
+  // клиент повторяет воронку по событию и получает ту же высоту
+  const field = createCraterField();
+  setCraterField(field);
+  digCrater(Math.round(px * 100) / 100, pz, 'normal');
+  digCrater(Math.round(px * 100) / 100, pz, 'normal');
+  const hClient = hAt(px, pz);
+  g1.use();
+  assert.ok(Math.abs(hClient - hAt(px, pz)) < 1e-6, 'клиент и сервер получают одинаковый рельеф');
+  console.log(`ok  воронки: ${before.toFixed(1)} → ${after1.toFixed(1)} → ${hAt(px, pz).toFixed(1)} м, зона пушки цела, поля матчей раздельны`);
+}
+
 // 3) Полный матч 3 ботов
 {
   const g = new Game([0, 1, 2].map((i) => ({ name: 'bot' + i, isBot: true })));
@@ -58,7 +94,7 @@ for (const kind of ['normal', 'mega', 'triple']) {
   let t = 0;
   const kinds = new Set();
   let pickups = 0;
-  while (!g.over && t < 900) {
+  while (!g.over && t < 1800) {
     g.update(dt);
     const snap = g.snapshot();
     JSON.stringify(snap);

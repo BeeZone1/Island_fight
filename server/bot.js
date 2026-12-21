@@ -52,6 +52,10 @@ export class BotBrain {
         az = az / d + (cz / cd) * 0.6;
         const n = Math.hypot(ax, az) || 1;
         this.target = this.clampToIsland(p.x + (ax / n) * (r + 8), p.z + (az / n) * (r + 8));
+        if (heightAt(this.target.x, this.target.z) < 0.5) {
+          const alt = randomLandPoint(p.slot, Math.random, 0.12, 0.5);
+          this.target = { x: alt.x, z: alt.z };
+        }
         this.state = 'dodge';
         this.timer = 2.5;
       }
@@ -142,7 +146,7 @@ export class BotBrain {
           if (Math.random() < 0.2) {
             g.onMount(p.slot, false);
             this.state = 'wander';
-            const pt = randomLandPoint(p.slot, Math.random, 0.15, 0.35);
+            const pt = randomLandPoint(p.slot, Math.random, 0.1, 0.3);
             this.target = { x: pt.x, z: pt.z };
             this.timer = 2 + Math.random() * 2;
           }
@@ -182,8 +186,25 @@ export class BotBrain {
     }
     const sp = (sprint ? PLAYER.sprint : PLAYER.speed) * 0.92;
     const step = Math.min(d, sp * dt);
-    let nx = p.x + (dx / d) * step;
-    let nz = p.z + (dz / d) * step;
+    // обход воронок с водой: пробуем отклониться от прямого курса всё сильнее
+    const dir = Math.atan2(dx, dz);
+    let nx = p.x;
+    let nz = p.z;
+    let found = false;
+    for (const off of [0, 0.5, -0.5, 1, -1, 1.6, -1.6, 2.3, -2.3]) {
+      const tx = p.x + Math.sin(dir + off) * Math.max(step, 1.5);
+      const tz = p.z + Math.cos(dir + off) * Math.max(step, 1.5);
+      if (heightAt(tx, tz) > 0.3) {
+        nx = p.x + Math.sin(dir + off) * step;
+        nz = p.z + Math.cos(dir + off) * step;
+        found = true;
+        break;
+      }
+    }
+    if (!found) {
+      p.anim = 0;
+      return true; // некуда идти — пусть мозг выберет другую цель
+    }
     // обходим основание пушки
     const I = ISLANDS[p.slot];
     const cx = nx - I.x;

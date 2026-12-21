@@ -3,9 +3,10 @@ import * as THREE from 'three';
 import { Sky } from 'three/addons/objects/Sky.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { ISLANDS, ISLAND_RADIUS, TEAM_COLORS, CANNON, CENTER_HEIGHT } from '/shared/config.js';
-import { islandHeight, islandDecor, rng } from '/shared/terrain.js';
+import { islandHeight, baseIslandHeight, islandDecor, rng, heightAt, getCraterField, GRID_W } from '/shared/terrain.js';
 
-export function buildWorld(scene, renderer) {
+/** @param A модели окружения из assets.js (или null — тогда процедурная растительность) */
+export function buildWorld(scene, renderer, A = null) {
   // ---------- небо и свет ----------
   const sky = new Sky();
   sky.scale.setScalar(10000);
@@ -23,7 +24,7 @@ export function buildWorld(scene, renderer) {
   envScene.add(sky.clone());
   scene.environment = pmrem.fromScene(envScene).texture;
   scene.environmentIntensity = 0.35;
-  scene.fog = new THREE.Fog(0x9fb4c4, 320, 1100);
+  scene.fog = new THREE.Fog(0x9fb4c4, 550, 1900);
 
   scene.add(new THREE.HemisphereLight(0xbfdcff, 0x4a3a1a, 0.55));
   const sun = new THREE.DirectionalLight(0xffe6c4, 2.4);
@@ -66,12 +67,12 @@ export function buildWorld(scene, renderer) {
       .replace('#include <common>', '#include <common>\nvarying float vWave;')
       .replace('#include <dithering_fragment>', '#include <dithering_fragment>\n gl_FragColor.rgb += vec3(0.08) * smoothstep(0.5, 1.0, vWave);');
   };
-  const sea = new THREE.Mesh(new THREE.PlaneGeometry(3000, 3000, 300, 300), seaMat);
+  const sea = new THREE.Mesh(new THREE.PlaneGeometry(4000, 4000, 400, 400), seaMat);
   sea.rotation.x = -Math.PI / 2;
   sea.receiveShadow = false; // иначе длинная закатная тень острова обрезается границей теневой камеры
   scene.add(sea);
 
-  const seabed = new THREE.Mesh(new THREE.PlaneGeometry(3000, 3000), new THREE.MeshStandardMaterial({ color: 0x0b3a4f, roughness: 1 }));
+  const seabed = new THREE.Mesh(new THREE.PlaneGeometry(4000, 4000), new THREE.MeshStandardMaterial({ color: 0x0b3a4f, roughness: 1 }));
   seabed.rotation.x = -Math.PI / 2;
   seabed.position.y = -6.5;
   scene.add(seabed);
@@ -88,37 +89,108 @@ export function buildWorld(scene, renderer) {
   const m4 = new THREE.Matrix4();
   const q = new THREE.Quaternion();
   const up = new THREE.Vector3(0, 1, 0);
+  const tv = new THREE.Vector3();
+  const ts = new THREE.Vector3();
+
+  // всё, что может провалиться в воронку: { x, z, y, ims, k, m, col, hidden }
+  const decorItems = [];
+  const ZERO = new THREE.Matrix4().makeScale(0, 0, 0);
+
+  /**
+   * Ставит много копий модели через InstancedMesh. list: [{x, y, z, rot, s, col?}] — y = уровень земли.
+   * destructible: объект исчезает, если под ним вырыли воронку.
+   */
+  function instances(model, list, castShadow = true, destructible = true) {
+    if (!list.length) return;
+    const lift = -model.box.min.y; // ставим основание модели на землю
+    const ims = model.parts.map(({ geometry, material }) => {
+      const im = new THREE.InstancedMesh(geometry, material, list.length);
+      im.castShadow = castShadow;
+      im.receiveShadow = true;
+      scene.add(im);
+      return im;
+    });
+    list.forEach((p, k) => {
+      q.setFromAxisAngle(up, p.rot);
+      m4.compose(tv.set(p.x, p.y + lift * p.s - (p.sink ?? 0.15), p.z), q, ts.setScalar(p.s));
+      for (const im of ims) im.setMatrixAt(k, m4);
+      if (destructible) decorItems.push({ x: p.x, z: p.z, y: p.y, ims, k, m: m4.clone(), col: p.col ?? null, hidden: false });
+    });
+    for (const im of ims) im.computeBoundingSphere();
+  }
+  const byIndex = (list, n) => Array.from({ length: n }, (_, k) => list.filter((_, j) => j % n === k));
+
+  const islandGeo = []; // { geo, base: Float32Array } — исходные высоты вершин для перестройки воронок
+  const c = new THREE.Color();
+  const sand = new THREE.Color(0xe8d49c);
+  const wet = new THREE.Color(0xa8925e);
+  const grass = new THREE.Color(0x63a83c);
+  const grass2 = new THREE.Color(0x3f8a2d);
+  const rock = new THREE.Color(0x9a9a8a);
+  const bed = new THREE.Color(0x0b3a4f);
+  const dirt = new THREE.Color(0x5e4329);
+  const scorch = new THREE.Color(0x2e2419);
+
+  /** Цвет вершины: по высоте + выжженная земля в воронках (delta < 0). */
+  function vertexColor(h, lx, lz, delta, out) {
+    const n = Math.sin(lx * 0.3) * Math.cos(lz * 0.27) * 0.5 + 0.5;
+    if (h < -1.5) out.copy(wet).lerp(bed, THREE.MathUtils.clamp((-h - 1.5) / 3.5, 0, 1));
+    else if (h < 0.2) out.copy(wet).lerp(sand, THREE.MathUtils.clamp((h + 1.5) / 1.7, 0, 1));
+    else if (h < 1.8) out.copy(sand);
+    else if (h < 2.8) out.copy(sand).lerp(grass, (h - 1.8) / 1.0);
+    else out.copy(grass).lerp(grass2, n);
+    if (h > 8) out.lerp(rock, THREE.MathUtils.clamp((h - 8) / 2, 0, 0.7));
+    if (delta < -0.15 && h > -0.5) {
+      out.lerp(dirt, THREE.MathUtils.clamp(-delta / 1.5, 0, 0.9));
+      out.lerp(scorch, THREE.MathUtils.clamp((-delta - 2) / 4, 0, 0.6) * n);
+    }
+    return out;
+  }
+
+  /** Перестраивает высоты и цвета вершин острова i в прямоугольнике сетки. */
+  function refreshIsland(i, ix0 = 0, ix1 = GRID_W - 1, iz0 = 0, iz1 = GRID_W - 1) {
+    const { geo, base } = islandGeo[i];
+    const pos = geo.attributes.position;
+    const col = geo.attributes.color;
+    const d = getCraterField()[i];
+    for (let iz = iz0; iz <= iz1; iz++) {
+      for (let ix = ix0; ix <= ix1; ix++) {
+        const k = iz * GRID_W + ix;
+        const h = base[k] + d[k];
+        pos.setY(k, h);
+        vertexColor(h, pos.getX(k), pos.getZ(k), d[k], c);
+        col.setXYZ(k, c.r, c.g, c.b);
+      }
+    }
+    // нормали — по разностям высот соседних вершин сетки, только в обновлённой области
+    if (!geo.attributes.normal) geo.computeVertexNormals();
+    const nrm = geo.attributes.normal;
+    const two = 2 * ((ISLAND_RADIUS * 2.5) / (GRID_W - 1));
+    const H = (x, z) => pos.getY(Math.min(GRID_W - 1, Math.max(0, z)) * GRID_W + Math.min(GRID_W - 1, Math.max(0, x)));
+    for (let iz = Math.max(0, iz0 - 1); iz <= Math.min(GRID_W - 1, iz1 + 1); iz++) {
+      for (let ix = Math.max(0, ix0 - 1); ix <= Math.min(GRID_W - 1, ix1 + 1); ix++) {
+        const nx = -(H(ix + 1, iz) - H(ix - 1, iz)) / two;
+        const nz = -(H(ix, iz + 1) - H(ix, iz - 1)) / two;
+        const l = Math.hypot(nx, 1, nz);
+        nrm.setXYZ(iz * GRID_W + ix, nx / l, 1 / l, nz / l);
+      }
+    }
+    pos.needsUpdate = true;
+    col.needsUpdate = true;
+    nrm.needsUpdate = true;
+  }
 
   for (let i = 0; i < ISLANDS.length; i++) {
     const I = ISLANDS[i];
     const size = ISLAND_RADIUS * 2.5;
-    const geo = new THREE.PlaneGeometry(size, size, 190, 190);
+    const geo = new THREE.PlaneGeometry(size, size, GRID_W - 1, GRID_W - 1);
     geo.rotateX(-Math.PI / 2);
     const pos = geo.attributes.position;
-    const colors = new Float32Array(pos.count * 3);
-    const c = new THREE.Color();
-    const sand = new THREE.Color(0xe8d49c);
-    const wet = new THREE.Color(0xa8925e);
-    const grass = new THREE.Color(0x63a83c);
-    const grass2 = new THREE.Color(0x3f8a2d);
-    const rock = new THREE.Color(0x9a9a8a);
-    const bed = new THREE.Color(0x0b3a4f);
-    for (let k = 0; k < pos.count; k++) {
-      const lx = pos.getX(k);
-      const lz = pos.getZ(k);
-      const h = islandHeight(i, lx, lz);
-      pos.setY(k, h);
-      const n = Math.sin(lx * 0.3) * Math.cos(lz * 0.27) * 0.5 + 0.5;
-      if (h < -1.5) c.copy(wet).lerp(bed, THREE.MathUtils.clamp((-h - 1.5) / 3.5, 0, 1));
-      else if (h < 0.2) c.copy(wet).lerp(sand, THREE.MathUtils.clamp((h + 1.5) / 1.7, 0, 1));
-      else if (h < 1.8) c.copy(sand);
-      else if (h < 2.8) c.copy(sand).lerp(grass, (h - 1.8) / 1.0);
-      else c.copy(grass).lerp(grass2, n);
-      if (h > 8) c.lerp(rock, THREE.MathUtils.clamp((h - 8) / 2, 0, 0.7));
-      colors.set([c.r, c.g, c.b], k * 3);
-    }
-    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-    geo.computeVertexNormals();
+    const base = new Float32Array(pos.count);
+    for (let k = 0; k < pos.count; k++) base[k] = baseIslandHeight(i, pos.getX(k), pos.getZ(k));
+    geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(pos.count * 3), 3));
+    islandGeo.push({ geo, base });
+    refreshIsland(i);
     const mesh = new THREE.Mesh(geo, groundMat);
     mesh.position.set(I.x, 0, I.z);
     mesh.receiveShadow = true;
@@ -135,39 +207,148 @@ export function buildWorld(scene, renderer) {
     // декор
     const decor = islandDecor(i);
     colliders.push(decor.colliders);
-    const palms = new THREE.InstancedMesh(palmGeo, palmMat, decor.palms.length);
-    decor.palms.forEach((p, k) => {
-      q.setFromAxisAngle(up, p.rot);
-      m4.compose(new THREE.Vector3(p.x, p.y - 0.2, p.z), q, new THREE.Vector3(p.scale, p.scale, p.scale));
-      palms.setMatrixAt(k, m4);
-    });
-    palms.castShadow = true;
-    palms.receiveShadow = true;
-    scene.add(palms);
+    if (A) decorateWithModels(i, decor);
+    else {
+      const palms = new THREE.InstancedMesh(palmGeo, palmMat, decor.palms.length);
+      decor.palms.forEach((p, k) => {
+        q.setFromAxisAngle(up, p.rot);
+        m4.compose(new THREE.Vector3(p.x, p.y - 0.2, p.z), q, new THREE.Vector3(p.scale, p.scale, p.scale));
+        palms.setMatrixAt(k, m4);
+      });
+      palms.castShadow = true;
+      palms.receiveShadow = true;
+      scene.add(palms);
 
-    const rocks = new THREE.InstancedMesh(makeRockGeometry(i), rockMat, decor.rocks.length);
-    decor.rocks.forEach((r, k) => {
-      q.setFromAxisAngle(up, r.rot);
-      m4.compose(new THREE.Vector3(r.x, r.y - r.scale * 0.25, r.z), q, new THREE.Vector3(r.scale, r.scale * 0.8, r.scale));
-      rocks.setMatrixAt(k, m4);
-    });
-    rocks.castShadow = true;
-    rocks.receiveShadow = true;
-    scene.add(rocks);
+      const rocks = new THREE.InstancedMesh(makeRockGeometry(i), rockMat, decor.rocks.length);
+      decor.rocks.forEach((r, k) => {
+        q.setFromAxisAngle(up, r.rot);
+        m4.compose(new THREE.Vector3(r.x, r.y - r.scale * 0.25, r.z), q, new THREE.Vector3(r.scale, r.scale * 0.8, r.scale));
+        rocks.setMatrixAt(k, m4);
+      });
+      rocks.castShadow = true;
+      rocks.receiveShadow = true;
+      scene.add(rocks);
 
-    const bushes = new THREE.InstancedMesh(bushGeo, bushMat, decor.bushes.length);
-    decor.bushes.forEach((b, k) => {
-      q.setFromAxisAngle(up, k);
-      m4.compose(new THREE.Vector3(b.x, b.y + b.scale * 0.3, b.z), q, new THREE.Vector3(b.scale * 1.3, b.scale * 0.8, b.scale * 1.3));
-      bushes.setMatrixAt(k, m4);
-    });
-    bushes.castShadow = true;
-    scene.add(bushes);
+      const bushes = new THREE.InstancedMesh(bushGeo, bushMat, decor.bushes.length);
+      decor.bushes.forEach((b, k) => {
+        q.setFromAxisAngle(up, k);
+        m4.compose(new THREE.Vector3(b.x, b.y + b.scale * 0.3, b.z), q, new THREE.Vector3(b.scale * 1.3, b.scale * 0.8, b.scale * 1.3));
+        bushes.setMatrixAt(k, m4);
+      });
+      bushes.castShadow = true;
+      scene.add(bushes);
+    }
 
     // флаг команды на краю площадки
     const flag = makeFlag(TEAM_COLORS[i]);
     flag.position.set(I.x + 9, CENTER_HEIGHT, I.z + 3);
     scene.add(flag);
+  }
+
+  function decorateWithModels(i, decor) {
+    const I = ISLANDS[i];
+    const rand = rng(500 + i * 13);
+    // пальмы: 3 варианта, высота ~7–12 м (коллизии — из shared/terrain.js)
+    const palms = decor.palms.map((p, k) => ({ x: p.x, y: p.y, z: p.z, rot: p.rot, s: 0, col: decor.colliders[k] }));
+    byIndex(palms, 3).forEach((list, v) => {
+      const m = A[`palm${v + 1}`];
+      for (const p of list) p.s = (8.5 * decor.palms[palms.indexOf(p)].scale) / m.size.y;
+      instances(m, list);
+    });
+    // камни-укрытия: ширина подогнана под радиус коллизии
+    const rocks = decor.rocks.map((r, k) => ({ x: r.x, y: r.y, z: r.z, rot: r.rot, w: r.scale * 2, sink: r.scale * 0.15, col: decor.colliders[decor.palms.length + k] }));
+    byIndex(rocks, 5).forEach((list, v) => {
+      const m = A[`rock${v + 1}`];
+      for (const r of list) r.s = r.w / Math.max(m.size.x, m.size.z);
+      instances(m, list);
+    });
+    // кусты, папоротники, цветы (без коллизий)
+    const kinds = [
+      ['bush', 1.1, 1.9],
+      ['bushF', 1.1, 1.8],
+      ['plant', 0.7, 1.1],
+      ['fern', 0.22, 0.35],
+      ['flower3', 1.2, 1.8],
+      ['flower4', 1.0, 1.5],
+    ];
+    const bushes = decor.bushes.map((b, k) => ({ ...b, k: k % kinds.length }));
+    kinds.forEach(([name, a, b], k) => {
+      instances(A[name], bushes.filter((x) => x.k === k).map((x) => ({ x: x.x, y: x.y, z: x.z, rot: rand() * 6.28, s: a + rand() * (b - a), sink: 0.1 })), name !== 'flower3' && name !== 'flower4');
+    });
+    // трава — много мелких пучков, без теней
+    const grass = [[], []];
+    for (let k = 0; k < 500; k++) {
+      const a = rand() * Math.PI * 2;
+      const r = ISLAND_RADIUS * (0.1 + rand() * 0.8);
+      const lx = Math.cos(a) * r;
+      const lz = Math.sin(a) * r;
+      const h = islandHeight(i, lx, lz);
+      if (h < 2.2 || Math.hypot(lx, lz) < 12) continue;
+      grass[k % 2].push({ x: I.x + lx, y: h, z: I.z + lz, rot: rand() * 6.28, s: 0.9 + rand() * 0.8, sink: 0.05 });
+    }
+    instances(A.grass, grass[0], false);
+    instances(A.grassW, grass[1], false);
+
+    // бочки у площадки пушки
+    const barrels = [];
+    for (let k = 0; k < 6; k++) {
+      const a = (k / 6) * Math.PI * 2 + 0.4 + i;
+      const x = I.x + Math.cos(a) * 11.5;
+      const z = I.z + Math.sin(a) * 11.5;
+      barrels.push({ x, y: islandHeight(i, x - I.x, z - I.z), z, rot: rand() * 6, s: 2.2, sink: 0.05 });
+    }
+    instances(A.barrel, barrels);
+
+    // скелет кита и черепа — в случайных местах на суше
+    for (const [name, sc] of [['bones', 2.2], ['skulls', 1.4]]) {
+      const lp = randomLand(i, rand);
+      instances(A[name], [{ ...lp, rot: rand() * 6.28, s: sc, sink: 0.4 }]);
+    }
+
+    // причал: несколько секций от берега в море (направление — прочь от центра карты)
+    const out = Math.atan2(I.z, I.x) + 0.5;
+    let shore = 0;
+    for (let r = ISLAND_RADIUS * 0.6; r < ISLAND_RADIUS * 1.2; r += 1) {
+      if (islandHeight(i, Math.cos(out) * r, Math.sin(out) * r) < 0.4) {
+        shore = r;
+        break;
+      }
+    }
+    const docks = [];
+    const step = A.dock.size.z * 3 * 0.98;
+    for (let k = 0; k < 6; k++) {
+      const r = shore - 4 + k * step;
+      docks.push({ x: I.x + Math.cos(out) * r, y: 0.3, z: I.z + Math.sin(out) * r, rot: Math.PI / 2 - out, s: 3, sink: 1.2 });
+    }
+    instances(A.dock, docks, true, false);
+  }
+
+  function randomLand(i, rand) {
+    for (let k = 0; k < 50; k++) {
+      const a = rand() * Math.PI * 2;
+      const r = ISLAND_RADIUS * (0.3 + rand() * 0.45);
+      const h = islandHeight(i, Math.cos(a) * r, Math.sin(a) * r);
+      if (h > 2) return { x: ISLANDS[i].x + Math.cos(a) * r, y: h, z: ISLANDS[i].z + Math.sin(a) * r };
+    }
+    return { x: ISLANDS[i].x + 30, y: CENTER_HEIGHT, z: ISLANDS[i].z };
+  }
+
+  // корабли в море: большие — в проливах между островами, маленький — кружит в центре карты
+  const ships = [];
+  if (A) {
+    for (let k = 0; k < 3; k++) {
+      const a = Math.PI / 2 + Math.PI / 3 + (k * 2 * Math.PI) / 3; // направление на пролив
+      const g = A.shipL.scene.clone();
+      g.scale.setScalar(2.6);
+      g.position.set(Math.cos(a) * 300, -1.2, Math.sin(a) * 300);
+      g.rotation.y = -a;
+      scene.add(g);
+      ships.push({ g, base: g.position.clone(), phase: k * 2 });
+    }
+    const small = A.shipS.scene.clone();
+    small.scale.setScalar(3);
+    scene.add(small);
+    ships.push({ g: small, orbit: 35, phase: 0 });
   }
 
   const cannons = ISLANDS.map((I, i) => {
@@ -186,9 +367,61 @@ export function buildWorld(scene, renderer) {
     sun.target.position.copy(focus);
     sun.position.copy(focus).addScaledVector(sunDir, 250);
     for (const c of cannons) c.update(dt);
+    for (const sh of ships) {
+      if (sh.orbit) {
+        const a = t * 0.03 + sh.phase;
+        sh.g.position.set(Math.cos(a) * sh.orbit, -0.6 + Math.sin(t * 0.9) * 0.25, Math.sin(a) * sh.orbit);
+        sh.g.rotation.y = -a; // нос по касательной к кругу
+      } else {
+        sh.g.position.y = sh.base.y + Math.sin(t * 0.7 + sh.phase) * 0.35;
+      }
+      sh.g.rotation.z = Math.sin(t * 0.6 + sh.phase) * 0.03;
+      sh.g.rotation.x = Math.sin(t * 0.45 + sh.phase) * 0.02;
+    }
   }
 
-  return { islandMeshes, colliders, cannons, update, sun };
+  /** Воронка выкопана (см. digCrater) — обновить меш и убрать то, что провалилось. */
+  function applyCrater(res) {
+    if (!res) return;
+    refreshIsland(res.i, Math.max(0, res.ix0 - 1), Math.min(GRID_W - 1, res.ix1 + 1), Math.max(0, res.iz0 - 1), Math.min(GRID_W - 1, res.iz1 + 1));
+    const I = ISLANDS[res.i];
+    const cell = (ISLAND_RADIUS * 2.5) / (GRID_W - 1);
+    const x0 = I.x - ISLAND_RADIUS * 1.25 + res.ix0 * cell, x1 = I.x - ISLAND_RADIUS * 1.25 + res.ix1 * cell;
+    const z0 = I.z - ISLAND_RADIUS * 1.25 + res.iz0 * cell, z1 = I.z - ISLAND_RADIUS * 1.25 + res.iz1 * cell;
+    const touched = new Set();
+    for (const it of decorItems) {
+      if (it.hidden || it.x < x0 || it.x > x1 || it.z < z0 || it.z > z1) continue;
+      if (heightAt(it.x, it.z) > it.y - 0.7) continue;
+      it.hidden = true;
+      for (const im of it.ims) {
+        im.setMatrixAt(it.k, ZERO);
+        touched.add(im);
+      }
+      if (it.col) {
+        it.col.ox ??= it.col.x;
+        it.col.x = 1e9; // коллизия больше не мешает
+      }
+    }
+    for (const im of touched) im.instanceMatrix.needsUpdate = true;
+  }
+
+  /** Новый матч: острова и декор как новые. */
+  function resetTerrain() {
+    for (let i = 0; i < ISLANDS.length; i++) refreshIsland(i);
+    const touched = new Set();
+    for (const it of decorItems) {
+      if (!it.hidden) continue;
+      it.hidden = false;
+      for (const im of it.ims) {
+        im.setMatrixAt(it.k, it.m);
+        touched.add(im);
+      }
+      if (it.col && it.col.ox != null) it.col.x = it.col.ox;
+    }
+    for (const im of touched) im.instanceMatrix.needsUpdate = true;
+  }
+
+  return { islandMeshes, colliders, cannons, update, sun, applyCrater, resetTerrain };
 }
 
 // ---------- пушка ----------

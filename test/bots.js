@@ -24,6 +24,7 @@ let mounted = false;
 let fired = false;
 let states = 0;
 let myBoom = false;
+let left = false;
 let gotHttp = false;
 
 const res = await fetch(`http://localhost:${PORT}/`);
@@ -40,7 +41,7 @@ const send = (o) => ws.send(JSON.stringify(o));
 ws.on('open', () => send({ type: 'join', room: 'TEST', name: 'Тестер' }));
 ws.on('message', (raw) => {
   const m = JSON.parse(raw);
-  if (m.type === 'welcome') {
+  if (m.type === 'welcome' && !left) {
     slot = m.slot;
     send({ type: 'addBot' });
     send({ type: 'addBot' });
@@ -65,9 +66,18 @@ ws.on('message', (raw) => {
     for (const e of m.ev) {
       if (e.e === 'boom' && e.o === slot) myBoom = true;
     }
-    if (myBoom && states > 30) {
+    if (myBoom && states > 30 && !left) {
+      // выход в главное меню посреди боя и вход в новую комнату
+      left = true;
+      send({ type: 'leave' });
+      send({ type: 'join', room: 'AGAIN', name: 'Тестер' });
+    }
+  }
+  if (m.type === 'welcome' && left) {
+    if (m.code !== 'AGAIN') fail('после выхода должен войти в новую комнату');
+    {
       clearTimeout(timer);
-      console.log(`ok  HTTP: ${gotHttp}, slot ${slot}, start: ${started}, mount: ${mounted}, fire: ${fired}, снапшотов: ${states}, свой взрыв: ${myBoom}`);
+      console.log(`ok  HTTP: ${gotHttp}, slot ${slot}, start: ${started}, mount: ${mounted}, fire: ${fired}, снапшотов: ${states}, свой взрыв: ${myBoom}, выход в меню и новая комната: ok`);
       ws.close();
       srv.kill();
       if (srvErr) fail('ошибки в stderr сервера');

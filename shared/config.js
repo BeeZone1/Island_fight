@@ -3,8 +3,8 @@
 export const TICK_RATE = 30;
 export const MAX_PLAYERS = 3;
 
-export const ISLAND_RADIUS = 70;
-export const ISLAND_DIST = 110; // расстояние от центра карты до центра острова
+export const ISLAND_RADIUS = 140;
+export const ISLAND_DIST = 205; // расстояние от центра карты до центра острова
 export const ISLANDS = [0, 1, 2].map((i) => {
   const a = Math.PI / 2 + (i * 2 * Math.PI) / 3;
   return { x: Math.round(Math.cos(a) * ISLAND_DIST * 100) / 100, z: Math.round(Math.sin(a) * ISLAND_DIST * 100) / 100 };
@@ -14,15 +14,25 @@ export const TEAM_COLORS = [0xe74c3c, 0x3498db, 0x2ecc71];
 export const TEAM_CSS = ['#e74c3c', '#3498db', '#2ecc71'];
 export const TEAM_NAMES = ['Красный', 'Синий', 'Зелёный'];
 
-export const GRAVITY = 20; // гравитация для снарядов
+// Персонажи из Quaternius Pirate Kit (client/models/pirate/Characters_<id>.gltf)
+export const SKINS = [
+  { id: 'Captain_Barbarossa', name: 'Капитан Барбаросса' },
+  { id: 'Anne', name: 'Энн' },
+  { id: 'Henry', name: 'Генри' },
+  { id: 'Mako', name: 'Мако (акула)' },
+  { id: 'Sharky', name: 'Шарки (акула)' },
+  { id: 'Skeleton', name: 'Скелет' },
+];
+
+export const GRAVITY = 30; // гравитация для снарядов
 export const SEA_LEVEL = 0;
 export const CENTER_HEIGHT = 5; // высота земли в центре острова (площадка пушки)
 
 export const PLAYER = {
   hp: 100,
   lives: 3,
-  speed: 9,
-  sprint: 14,
+  speed: 11,
+  sprint: 17,
   jump: 9,
   gravity: 25,
   hitHeight: 1.0, // центр хитбокса над ступнями
@@ -41,21 +51,21 @@ export const CANNON = {
   mountDist: 9.5, // насколько близко нужно подойти к центру, чтобы сесть за пушку
   baseRadius: 5.5, // коллизия основания
   reload: 2.5,
-  vmin: 30,
-  vmax: 80,
+  vmin: 40,
+  vmax: 135, // дальность при 45° ≈ 600 м — достаёт до дальнего края любого острова
   pitchMin: (5 * Math.PI) / 180,
   pitchMax: (72 * Math.PI) / 180,
-  chargePeriod: 1.3, // секунд на 0 → 100% мощности
+  chargePeriod: 1.6, // секунд на 0 → 100% мощности
 };
 
-// Типы снарядов / временное оружие
+// Типы снарядов / временное оружие. crater — воронка в земле: радиус и глубина в центре (м)
 export const WEAPONS = {
-  normal: { name: 'Ядро', radius: 9, damage: 50, speedMul: 1, gravMul: 1, size: 0.9, color: 0x2b2b2b, reload: 2.5 },
-  cluster: { name: 'Кассетная бомба', radius: 6.5, damage: 32, speedMul: 1, gravMul: 1, size: 1.1, color: 0xff8c1a, bomblets: 7, reload: 3, desc: 'распадается на 7 бомб' },
-  bomblet: { name: 'Суббоеприпас', radius: 6.5, damage: 32, speedMul: 1, gravMul: 1, size: 0.5, color: 0xffb347 },
-  homing: { name: 'Самонаводящаяся ракета', radius: 7.5, damage: 55, speedMul: 1, gravMul: 1, size: 0.8, color: 0xe0e0e0, reload: 3, desc: 'наводится на врага' },
-  mega: { name: 'Мега-бомба', radius: 20, damage: 80, speedMul: 0.775, gravMul: 0.6, size: 2.4, color: 0x9b1d1d, reload: 4, desc: 'огромный взрыв' },
-  triple: { name: 'Тройной залп', radius: 8, damage: 38, speedMul: 1, gravMul: 1, size: 0.8, color: 0x3d3dff, spread: 0.075, reload: 2.5, desc: 'веер из 3 ядер' },
+  normal: { name: 'Ядро', radius: 9, damage: 50, speedMul: 1, gravMul: 1, size: 0.9, color: 0x2b2b2b, reload: 2.5, crater: { r: 7, depth: 7 } },
+  cluster: { name: 'Кассетная бомба', radius: 6.5, damage: 32, speedMul: 1, gravMul: 1, size: 1.1, color: 0xff8c1a, bomblets: 7, reload: 3, desc: 'распадается на 7 бомб', crater: { r: 6, depth: 5 } },
+  bomblet: { name: 'Суббоеприпас', radius: 6.5, damage: 32, speedMul: 1, gravMul: 1, size: 0.5, color: 0xffb347, crater: { r: 4.5, depth: 4 } },
+  homing: { name: 'Самонаводящаяся ракета', radius: 7.5, damage: 55, speedMul: 1, gravMul: 1, size: 0.8, color: 0xe0e0e0, reload: 3, desc: 'наводится на врага', crater: { r: 6.5, depth: 6.5 } },
+  mega: { name: 'Мега-бомба', radius: 20, damage: 80, speedMul: 0.775, gravMul: 0.6, size: 2.4, color: 0x9b1d1d, reload: 4, desc: 'огромный взрыв', crater: { r: 16, depth: 11 } },
+  triple: { name: 'Тройной залп', radius: 8, damage: 38, speedMul: 1, gravMul: 1, size: 0.8, color: 0x3d3dff, spread: 0.075, reload: 2.5, desc: 'веер из 3 ядер', crater: { r: 6, depth: 6 } },
 };
 
 export const PICKUP_TYPES = ['cluster', 'homing', 'mega', 'triple'];

@@ -1,5 +1,5 @@
 // HUD и меню (DOM).
-import { TEAM_CSS, WEAPONS, PICKUP_COLORS, PLAYER } from '/shared/config.js';
+import { TEAM_CSS, WEAPONS, PICKUP_COLORS, PLAYER, SKINS } from '/shared/config.js';
 
 const $ = (id) => document.getElementById(id);
 const hex = (n) => '#' + n.toString(16).padStart(6, '0');
@@ -35,7 +35,7 @@ export class Hud {
       const d = document.createElement('div');
       d.className = 'slot' + (s ? '' : ' empty');
       const ready = m.phase === 'over' && s ? (s.rematch ? ' ✅' : ' ⏳') : '';
-      d.innerHTML = `<span class="dot" style="background:${TEAM_CSS[i]}"></span><span class="nm">${s ? esc(s.name) + (s.isBot ? ' 🤖' : '') + (i === mySlot ? ' (ты)' : '') + ready : 'ожидание игрока…'}</span>`;
+      d.innerHTML = `<span class="dot" style="background:${TEAM_CSS[i]}"></span><span class="nm">${s ? esc(s.name) + (s.isBot ? ' 🤖' : '') + (i === mySlot ? ' (ты)' : '') + ready + `<span class="sk">${esc(SKINS.find((k) => k.id === s.skin)?.name ?? '')}</span>` : 'ожидание игрока…'}</span>`;
       if (s && s.isBot && (m.phase === 'lobby' || m.phase === 'over')) {
         const x = document.createElement('span');
         x.className = 'x';

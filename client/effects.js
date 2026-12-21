@@ -90,8 +90,9 @@ const SMOKE = [C(0x55524e), C(0x6a6662), C(0x7d7872)];
 const WATER = C(0xe6f4ff);
 
 export class Effects {
-  constructor(scene, islandMeshes) {
+  constructor(scene, islandMeshes, A = null) {
     this.scene = scene;
+    this.A = A;
     this.islandMeshes = islandMeshes;
     this.fire = new Particles(scene, 2500, true);
     this.smoke = new Particles(scene, 2500, false);
@@ -169,7 +170,7 @@ export class Effects {
         const sp = 6 + Math.random() * 12;
         this.smoke.emit({ x, y: y + 0.5, z, vx: Math.cos(a) * sp, vy: 10 + Math.random() * 14, vz: Math.sin(a) * sp, life: 1.4, size: 0.9, color: C(0x5a4630), gravity: 30 });
       }
-      this.decal(x, y, z, R * 1.4);
+      // след на земле теперь — настоящая воронка (world.applyCrater), декаль не нужна
       const fb = new THREE.Mesh(this.shellGeo, new THREE.MeshBasicMaterial({ color: 0xffc070, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
       fb.position.set(x, y + 1, z);
       this.scene.add(fb);
@@ -325,6 +326,22 @@ export class Effects {
       g.add(body, tip);
       return g;
     }
+    if (this.A) {
+      // ядро или бомба из Pirate Kit, подогнанные под размер снаряда
+      const src = kind === 'mega' || kind === 'cluster' ? this.A.bomb : this.A.ball;
+      const g = src.scene.clone();
+      g.scale.setScalar((2 * w.size) / Math.max(src.size.x, src.size.z));
+      if (kind === 'mega' || kind === 'cluster') {
+        // подсветка, чтобы особые снаряды было видно издалека
+        g.traverse((o) => {
+          if (o.isMesh) {
+            o.material = o.material.clone();
+            o.material.emissive = new THREE.Color(kind === 'mega' ? 0x881010 : 0x884400);
+          }
+        });
+      }
+      return g;
+    }
     const mat = new THREE.MeshStandardMaterial({ color: w.color, metalness: 0.6, roughness: 0.35, emissive: kind === 'mega' ? 0x550000 : kind === 'cluster' || kind === 'bomblet' ? 0x552200 : 0x000000 });
     const m = new THREE.Mesh(this.shellGeo, mat);
     m.scale.setScalar(w.size);
@@ -342,10 +359,27 @@ export class Effects {
       if (!g) {
         g = new THREE.Group();
         const col = PICKUP_COLORS[c.k];
-        const box = new THREE.Mesh(this.crateGeo, new THREE.MeshStandardMaterial({ color: col, emissive: col, emissiveIntensity: 0.6, roughness: 0.4, metalness: 0.3 }));
-        box.castShadow = true;
-        const edges = new THREE.LineSegments(new THREE.EdgesGeometry(this.crateGeo), new THREE.LineBasicMaterial({ color: 0xffffff }));
-        box.add(edges);
+        let box;
+        if (this.A) {
+          // сундук с сокровищами, светящийся цветом оружия
+          const src = this.A.chest;
+          box = new THREE.Group();
+          const chest = src.scene.clone();
+          chest.scale.setScalar(2.4 / src.size.x);
+          chest.position.y = -src.box.getCenter(new THREE.Vector3()).y * chest.scale.y;
+          chest.traverse((o) => {
+            if (o.isMesh) {
+              o.material = o.material.clone();
+              o.material.emissive = new THREE.Color(col);
+              o.material.emissiveIntensity = 0.12;
+            }
+          });
+          box.add(chest);
+        } else {
+          box = new THREE.Mesh(this.crateGeo, new THREE.MeshStandardMaterial({ color: col, emissive: col, emissiveIntensity: 0.6, roughness: 0.4, metalness: 0.3 }));
+          box.castShadow = true;
+          box.add(new THREE.LineSegments(new THREE.EdgesGeometry(this.crateGeo), new THREE.LineBasicMaterial({ color: 0xffffff })));
+        }
         const beam = new THREE.Mesh(this.beamGeo, new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.22, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }));
         g.add(box, beam);
         g.userData.box = box;
@@ -356,7 +390,7 @@ export class Effects {
       const box = g.userData.box;
       box.position.y = 1.4 + Math.sin(t * 3 + c.id) * 0.3;
       box.rotation.y = t * 1.5;
-      box.rotation.x = 0.3;
+      box.rotation.x = this.A ? 0 : 0.3;
       g.visible = c.t > 4 || Math.floor(t * 6) % 2 === 0; // мигает перед исчезновением
     }
     for (const [id, g] of this.crates) {

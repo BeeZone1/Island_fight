@@ -6,8 +6,9 @@ import { Effects } from './effects.js';
 import { Sound } from './audio.js';
 import { Net } from './net.js';
 import { Hud } from './hud.js';
-import { ISLANDS, TEAM_COLORS, CANNON, WEAPONS, PLAYER, MAX_PLAYERS, FALL_DAMAGE } from '/shared/config.js';
-import { muzzlePos, aimDir, launch, trajectory, heightAt, shellGravity } from '/shared/terrain.js';
+import { loadEnvironment, loadGltf } from './assets.js';
+import { ISLANDS, TEAM_COLORS, CANNON, WEAPONS, PLAYER, MAX_PLAYERS, FALL_DAMAGE, SKINS } from '/shared/config.js';
+import { muzzlePos, aimDir, launch, trajectory, heightAt, shellGravity, digCrater, setCraterField, createCraterField } from '/shared/terrain.js';
 
 // ---------- рендер ----------
 const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
@@ -22,11 +23,25 @@ const canvas = renderer.domElement;
 
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(65, window.innerWidth / window.innerHeight, 0.3, 5000);
-const world = buildWorld(scene, renderer);
-const fx = new Effects(scene, world.islandMeshes);
+const hud = new Hud();
 const sound = new Sound();
 const net = new Net();
-const hud = new Hud();
+
+// модели грузятся до построения мира; пока — кнопка «Играть» неактивна
+const joinBtn = hud.el['join-btn'];
+joinBtn.disabled = true;
+joinBtn.textContent = 'Загрузка моделей…';
+const A = await loadEnvironment((f) => (joinBtn.textContent = `Загрузка моделей… ${Math.round(f * 100)}%`)).catch((e) => {
+  console.warn('Модели не загрузились — используется упрощённая графика', e);
+  return null;
+});
+joinBtn.disabled = false;
+joinBtn.textContent = 'Играть';
+// персонажей подгружаем фоном, чтобы к старту матча они были в кеше
+for (const k of SKINS) loadGltf(`/client/models/pirate/Characters_${k.id}.gltf`).catch(() => {});
+
+const world = buildWorld(scene, renderer, A);
+const fx = new Effects(scene, world.islandMeshes, A);
 
 window.addEventListener('resize', () => {
   camera.aspect = window.innerWidth / window.innerHeight;
@@ -59,7 +74,7 @@ const S = {
 const keys = {};
 
 // линия предпросмотра траектории
-const PREVIEW_N = 400;
+const PREVIEW_N = 600;
 const previewGeo = new THREE.BufferGeometry();
 previewGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(PREVIEW_N * 3), 3));
 const previewLine = new THREE.Line(previewGeo, new THREE.LineDashedMaterial({ color: 0xffffff, dashSize: 1.6, gapSize: 1.2, transparent: true, opacity: 0.85, depthWrite: false }));
@@ -71,6 +86,16 @@ scene.add(previewLine);
 const nameInput = hud.el.name;
 const roomInput = hud.el.room;
 nameInput.value = localStorage.getItem('if_name') || '';
+const skinSelects = [document.getElementById('skin'), document.getElementById('lobby-skin')];
+for (const sel of skinSelects) {
+  sel.innerHTML = SKINS.map((k) => `<option value="${k.id}">${k.name}</option>`).join('');
+  sel.value = localStorage.getItem('if_skin') || SKINS[0].id;
+  sel.onchange = () => {
+    localStorage.setItem('if_skin', sel.value);
+    for (const o of skinSelects) o.value = sel.value;
+    if (S.phase === 'lobby' || S.phase === 'over') net.send({ type: 'skin', skin: sel.value });
+  };
+}
 roomInput.value = new URLSearchParams(location.search).get('room') || '';
 
 hud.el['join-btn'].onclick = join;
@@ -95,7 +120,7 @@ async function join() {
     hud.joinError(e.message);
     return;
   }
-  net.send({ type: 'join', room: roomInput.value.trim(), name });
+  net.send({ type: 'join', room: roomInput.value.trim(), name, skin: skinSelects[0].value });
 }
 
 net.on('error', (m) => hud.joinError(m.message));
@@ -114,19 +139,25 @@ net.on('welcome', (m) => {
   history.replaceState(null, '', `/?room=${m.code}`);
 });
 net.on('lobby', (m) => {
+  if (S.phase === 'menu') return;
   m.slots.forEach((s, i) => s && (hud.names[i] = s.name));
   if (S.phase === 'playing') return;
   hud.renderLobby(m, S.slot, (slot) => net.send({ type: 'kick', slot }));
+  // если сервер выдал другого персонажа (выбранный уже занят) — показываем его
+  const mine = m.slots[S.slot];
+  if (mine?.skin) for (const o of skinSelects) o.value = mine.skin;
   if (m.phase === 'countdown' && m.countdown !== S.lastCountdown) {
     sound.countdown(false);
     S.lastCountdown = m.countdown;
   }
   if (m.phase !== 'countdown') S.lastCountdown = null;
 });
-net.on('start', startMatch);
-net.on('state', onState);
+net.on('start', (m) => S.phase !== 'menu' && startMatch(m));
+net.on('state', (m) => S.phase !== 'menu' && onState(m));
 net.on('over', (m) => {
+  if (S.phase === 'menu') return;
   S.phase = 'over';
+  showPause(false);
   S.charging = false;
   document.exitPointerLock?.();
   setTimeout(() => {
@@ -135,6 +166,7 @@ net.on('over', (m) => {
     hud.renderResults(m, S.slot);
   }, 2500);
   const w = m.winner;
+  if (w != null) S.chars[w]?.playOnce('Wave');
   hud.center(w === S.slot ? '🏆 ПОБЕДА!' : w == null ? 'Ничья' : `Победил ${hud.name(w)}`);
 });
 
@@ -147,9 +179,10 @@ function startMatch(m) {
   hud.center('');
   net.reset();
   fx.clearDynamic();
+  resetTerrain();
   for (const c of S.chars) scene.remove(c.group);
   S.chars = m.players.map((p) => {
-    const c = new Character(TEAM_COLORS[p.s], p.s === S.slot ? null : p.name);
+    const c = new Character(TEAM_COLORS[p.s], p.s === S.slot ? null : p.name, A ? p.skin : null);
     scene.add(c.group);
     return c;
   });
@@ -164,11 +197,65 @@ function startMatch(m) {
   S.aimPitch = sp.pitch;
   const I = ISLANDS[S.slot];
   S.camYaw = Math.atan2(I.x, I.z);
+  S.me.ry = Math.atan2(-I.x, -I.z); // лицом к центру карты
   S.camPitch = 0.35;
+  showPause(false);
   hud.center('В БОЙ!<small>Беги к пушке в центре острова и жми E</small>');
   setTimeout(() => S.phase === 'playing' && hud.center(''), 2500);
   sound.countdown(true);
   lockPointer();
+}
+
+// ---------- меню паузы и выход в главное меню ----------
+const pauseEl = document.getElementById('pause');
+function showPause(on) {
+  pauseEl.classList.toggle('hidden', !on);
+  if (on) {
+    S.charging = false;
+    S.zoom = false;
+    for (const k in keys) keys[k] = false;
+  }
+}
+document.getElementById('resume-btn').onclick = () => {
+  showPause(false);
+  lockPointer();
+};
+document.getElementById('quit-btn').onclick = backToMenu;
+document.getElementById('menu-btn').onclick = backToMenu;
+document.addEventListener('pointerlockchange', () => {
+  // Esc в браузере снимает захват мыши — в этот момент открываем меню
+  if (document.pointerLockElement !== canvas && S.phase === 'playing') showPause(true);
+});
+
+function resetTerrain() {
+  setCraterField(createCraterField());
+  world.resetTerrain();
+}
+
+function backToMenu() {
+  net.send({ type: 'leave' });
+  resetTerrain();
+  S.phase = 'menu';
+  S.slot = -1;
+  S.me = null;
+  S.myState = null;
+  S.mounted = S.serverMounted = false;
+  S.charging = false;
+  for (const c of S.chars) scene.remove(c.group);
+  S.chars = [];
+  fx.clearDynamic();
+  net.reset();
+  previewLine.visible = false;
+  showPause(false);
+  hud.showHud(false);
+  hud.center('');
+  hud.hideResults();
+  hud.showMenu(true);
+  hud.el['join-form'].classList.remove('hidden');
+  hud.el.lobby.classList.add('hidden');
+  roomInput.value = '';
+  history.replaceState(null, '', '/');
+  document.exitPointerLock?.();
 }
 
 // ---------- ввод ----------
@@ -210,7 +297,9 @@ document.addEventListener('mouseup', (e) => {
 });
 document.addEventListener('keydown', (e) => {
   if (document.activeElement && document.activeElement.tagName === 'INPUT') return;
+  if (!pauseEl.classList.contains('hidden') && e.code !== 'Escape') return;
   keys[e.code] = true;
+  if (e.code === 'Escape' && S.phase === 'playing' && document.pointerLockElement !== canvas) showPause(pauseEl.classList.contains('hidden'));
   if (e.code === 'Tab') {
     e.preventDefault();
     hud.toggleHelp();
@@ -300,6 +389,8 @@ function handleEvent(e, m) {
       break;
     }
     case 'boom': {
+      // та же воронка, что выкопал сервер (те же округлённые координаты и тот же порядок)
+      world.applyCrater(digCrater(e.x, e.z, e.k));
       fx.explosion(e.x, e.y, e.z, e.k, e.w, camPos);
       const d = camPos.distanceTo(new THREE.Vector3(e.x, e.y, e.z));
       if (e.w) sound.splash(d);
@@ -311,6 +402,7 @@ function handleEvent(e, m) {
       sound.explosion(camPos.distanceTo(new THREE.Vector3(e.x, e.y, e.z)), 0.4);
       break;
     case 'hit':
+      if (e.d > 0 && !m.players[e.s]?.d) S.chars[e.s]?.playOnce('HitReact');
       if (e.s === S.slot) {
         S.me?.knock(e.kx, e.ky, e.kz);
         if (e.d > 0) {
@@ -380,7 +472,7 @@ function frame(ts) {
   const dt = Math.min(0.05, timer.getDelta());
   elapsed += dt;
   if (S.phase === 'playing' || S.phase === 'over') updateGame(dt);
-  else menuCamera();
+  else if (S.phase !== 'probe') menuCamera(); // 'probe' — ручная камера для тестов
   fx.update(dt);
   hud.update(dt);
   world.update(dt, elapsed, S.me && S.phase !== 'menu' && S.phase !== 'lobby' ? S.me.pos : camTarget.set(0, 0, 0));
@@ -392,7 +484,7 @@ function menuCamera() {
   const a = elapsed * 0.05;
   camera.fov = 55;
   camera.updateProjectionMatrix();
-  camera.position.set(Math.sin(a) * 230, 95, Math.cos(a) * 230);
+  camera.position.set(Math.sin(a) * 460, 190, Math.cos(a) * 460);
   camera.lookAt(0, 0, 0);
 }
 
@@ -435,9 +527,8 @@ function updateGame(dt) {
       const pb = b.players[i];
       if (!c || !pa || !pb) continue;
       if (i === S.slot) continue;
-      const vis = !pb.d && !pb.o;
-      c.group.visible = vis;
-      if (!vis) continue;
+      c.group.visible = true;
+      c.setDead(!!pb.d);
       const jump = Math.hypot(pb.x - pa.x, pb.z - pa.z) > 15; // телепорт — без интерполяции
       c.group.position.set(jump ? pb.x : pa.x + (pb.x - pa.x) * f, jump ? pb.y : pa.y + (pb.y - pa.y) * f, jump ? pb.z : pa.z + (pb.z - pa.z) * f);
       c.group.rotation.y = lerpAngle(pa.ry, pb.ry, f);
@@ -450,7 +541,8 @@ function updateGame(dt) {
   // свой персонаж и своя пушка
   const myChar = S.chars[S.slot];
   if (myChar && me) {
-    myChar.group.visible = alive && !out;
+    myChar.group.visible = true;
+    myChar.setDead(!alive || !!out);
     myChar.group.position.copy(me.pos);
     myChar.group.rotation.y = me.ry;
     myChar.animate(me.anim, dt, Math.hypot(me.vel.x, me.vel.z) / PLAYER.speed);
@@ -512,7 +604,7 @@ function updatePreview() {
   const kind = S.myState?.w?.k ?? 'normal';
   const power = S.charging ? currentPower() : S.lastPower;
   const { pos, vel } = launch(S.slot, S.aimYaw, S.aimPitch, power, kind);
-  const { points } = trajectory(pos, vel, kind, 1 / 30, 12);
+  const { points } = trajectory(pos, vel, kind, 1 / 30, 20);
   const n = Math.min(PREVIEW_N, Math.floor(points.length * 0.6)); // видна только часть дуги — остальное на глаз
   const arr = previewGeo.attributes.position.array;
   for (let i = 0; i < n; i++) {
@@ -534,7 +626,7 @@ function updateCamera(dt, alive) {
   if (out || S.phase === 'over') {
     // наблюдатель — облёт карты
     const a = elapsed * 0.08;
-    tmpV.set(Math.sin(a) * 200, 110, Math.cos(a) * 200);
+    tmpV.set(Math.sin(a) * 420, 220, Math.cos(a) * 420);
     camera.position.lerp(tmpV, 1 - Math.exp(-2 * dt));
     camera.lookAt(0, 0, 0);
   } else if (S.mounted) {
@@ -546,9 +638,9 @@ function updateCamera(dt, alive) {
     const side = S.zoom ? 0 : 6;
     const upH = S.zoom ? 12 : 9;
     camera.position.set(I.x - hx * back - rx * side, CANNON.pivotY + upH, I.z - hz * back - rz * side);
-    const look = S.zoom ? 190 : 120;
+    const look = S.zoom ? 360 : 200;
     camera.lookAt(I.x + hx * look - rx * side * 0.3, S.zoom ? 2 : CANNON.pivotY - 4, I.z + hz * look - rz * side * 0.3);
-    fov = S.zoom ? 22 : 62;
+    fov = S.zoom ? 16 : 62;
   } else if (me) {
     const dist = 9;
     camTarget.set(me.pos.x, me.pos.y + 1.9, me.pos.z);
@@ -574,4 +666,4 @@ function updateCamera(dt, alive) {
 requestAnimationFrame(frame);
 
 // для отладки из консоли
-window.__game = { S, net, fx, world, camera, fire, toggleMount };
+window.__game = { S, net, fx, world, camera, scene, A, fire, toggleMount, showPause, backToMenu };

@@ -31,7 +31,18 @@
     <div id="power-box" class="hidden"><div id="power-fill"></div><span>МОЩНОСТЬ</span></div>
   </div>
   <div id="damage-vignette"></div>
-  <div id="help">WASD — бег · Shift — спринт · Space — прыжок · E — пушка · ЛКМ (удерживать) — заряд и выстрел · ПКМ — прицел · Tab — помощь</div>
+  <div id="help">WASD — бег · Shift — спринт · Space — прыжок · E — пушка · ЛКМ (удерживать) — заряд и выстрел · ПКМ — прицел · Tab — помощь · Esc — меню</div>
+</div>
+
+<!-- Меню во время боя (Esc) -->
+<div id="pause" class="overlay hidden">
+  <div class="panel pause-panel">
+    <h2>Меню</h2>
+    <p class="sub">Игра онлайн — бой продолжается, пока ты в меню.</p>
+    <button id="resume-btn">Продолжить бой</button>
+    <button id="quit-btn" class="danger">Завершить раунд и выйти в главное меню</button>
+    <p class="note">Твой персонаж выбудет из этого раунда, остальные доиграют без тебя.</p>
+  </div>
 </div>
 
 <!-- Лобби -->
@@ -41,6 +52,7 @@
     <p class="sub">Три острова. Три гигантские пушки. Один выживший.</p>
     <div id="join-form">
       <label>Имя <input id="name" maxlength="16" placeholder="Капитан" /></label>
+      <label>Персонаж <select id="skin"></select></label>
       <label>Код комнаты <input id="room" maxlength="8" placeholder="пусто — новая комната" /></label>
       <button id="join-btn">Играть</button>
       <div id="join-error" class="error"></div>
@@ -48,10 +60,12 @@
     <div id="lobby" class="hidden">
       <div class="room-line">Комната <b id="room-code"></b> <button id="copy-link" class="small">скопировать ссылку</button></div>
       <div id="slots"></div>
+      <label class="inline">Твой персонаж <select id="lobby-skin"></select></label>
       <div id="lobby-status"></div>
       <div class="row">
         <button id="add-bot" class="secondary">+ Добавить бота</button>
         <button id="rematch-btn" class="hidden">Реванш</button>
+        <button id="menu-btn" class="secondary">В главное меню</button>
       </div>
     </div>
     <div id="results" class="hidden"></div>

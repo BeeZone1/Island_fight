@@ -1,6 +1,6 @@
 // Авторитетная симуляция матча: снаряды, взрывы, урон по игрокам, пикапы, респаун, победа.
 import { ISLANDS, ISLAND_RADIUS, PLAYER, CANNON, WEAPONS, PICKUP, PICKUP_TYPES, FALL_DAMAGE } from '../shared/config.js';
-import { heightAt, launch, shellGravity, trajectory, randomLandPoint, seatPos } from '../shared/terrain.js';
+import { heightAt, launch, shellGravity, trajectory, randomLandPoint, seatPos, createCraterField, setCraterField, digCrater } from '../shared/terrain.js';
 import { BotBrain } from './bot.js';
 
 const r2 = (v) => Math.round(v * 100) / 100;
@@ -16,8 +16,11 @@ export class Game {
     this.over = false;
     this.winner = null;
     this.nextPickupAt = PICKUP.firstAt;
+    // своё поле воронок у каждого матча; активируется перед любой работой с рельефом
+    this.craters = createCraterField();
+    this.use();
     this.players = slots.map((s, i) => {
-      const sp = randomLandPoint(i);
+      const sp = randomLandPoint(i, Math.random, 0.12, 0.4);
       return {
         slot: i,
         name: s.name,
@@ -44,6 +47,10 @@ export class Game {
     this.bots = this.players.filter((p) => p.isBot).map((p) => new BotBrain(this, p));
   }
 
+  use() {
+    setCraterField(this.craters);
+  }
+
   spawnInfo() {
     return this.players.map((p) => ({ s: p.slot, x: p.x, y: p.y, z: p.z, yaw: p.yaw, pitch: p.pitch }));
   }
@@ -51,6 +58,7 @@ export class Game {
   // ---------- Ввод от клиентов ----------
 
   onPos(slot, m) {
+    this.use();
     const p = this.players[slot];
     if (!p || p.dead || p.out || p.mounted) return;
     if (![m.x, m.y, m.z].every(Number.isFinite)) return;
@@ -124,13 +132,14 @@ export class Game {
   }
 
   onFell(slot) {
+    this.use();
     const p = this.players[slot];
     if (!p || p.dead || p.out) return;
     const killer = this.time - p.lastAttackTime < 6 ? p.lastAttacker : null;
     this.events.push({ e: 'splashP', x: r2(p.x), z: r2(p.z) });
     if (this.time >= p.invulnUntil) this.damage(p, FALL_DAMAGE, killer, 'water');
     if (!p.dead) {
-      const sp = randomLandPoint(slot, Math.random, 0.2, 0.45);
+      const sp = randomLandPoint(slot, Math.random, 0.12, 0.35);
       Object.assign(p, { x: sp.x, y: sp.y, z: sp.z, vx: 0, vz: 0 });
       this.events.push({ e: 'tp', s: slot, x: r2(sp.x), y: r2(sp.y), z: r2(sp.z) });
     }
@@ -165,8 +174,14 @@ export class Game {
 
   update(dt) {
     if (this.over) return;
+    this.use();
     this.time += dt;
     for (const b of this.bots) b.update(dt);
+    // бот, оказавшийся в глубокой воде (например, под ним вырыли воронку), «тонет» как и человек
+    for (const b of this.bots) {
+      const p = b.p;
+      if (!p.dead && !p.out && !p.mounted && heightAt(p.x, p.z) < PLAYER.deepWater) this.onFell(p.slot);
+    }
 
     for (const p of this.players) {
       if (p.dead && !p.out && this.time >= p.respawnAt) this.respawn(p);
@@ -213,7 +228,7 @@ export class Game {
         this.explode(s, s.x, Math.max(s.y, ground), s.z, !direct && h < 0);
         continue;
       }
-      if (s.t > 20 || Math.abs(s.x) > 1500 || Math.abs(s.z) > 1500) continue;
+      if (s.t > 30 || Math.abs(s.x) > 1500 || Math.abs(s.z) > 1500) continue;
       alive.push(s);
     }
     this.shells = alive;
@@ -223,7 +238,7 @@ export class Game {
     if (s.t < 0.7) return;
     if (s.lockedPred) return; // в конце полёта наведение отключается — можно увернуться
     // цель — ближайший живой враг к точке падения
-    const pred = s.pred ?? trajectory(s, { x: s.vx, y: s.vy, z: s.vz }, s.kind, 1 / 15, 12, false).impact;
+    const pred = s.pred ?? trajectory(s, { x: s.vx, y: s.vy, z: s.vz }, s.kind, 1 / 15, 20, false).impact;
     if (pred.t < 0.9) {
       s.lockedPred = true;
       return;
@@ -265,7 +280,10 @@ export class Game {
 
   explode(s, x, y, z, water) {
     const w = WEAPONS[s.kind];
-    this.events.push({ e: 'boom', x: r2(x), y: r2(y), z: r2(z), k: s.kind, w: water ? 1 : 0, o: s.owner });
+    // координаты округляем так же, как в событии, — клиенты выкопают ровно такую же воронку
+    const cx = r2(x), cz = r2(z);
+    this.events.push({ e: 'boom', x: cx, y: r2(y), z: cz, k: s.kind, w: water ? 1 : 0, o: s.owner });
+    if (digCrater(cx, cz, s.kind)) this.settlePickups(cx, cz, (w.crater?.r ?? 0) + 1);
     const owner = this.players[s.owner];
     for (const p of this.players) {
       if (p.dead || p.out) continue;
@@ -289,6 +307,17 @@ export class Game {
       }
       this.damage(p, dmg, s.owner, s.kind);
     }
+  }
+
+  /** Ящики над воронкой опускаются на новую землю, а попавшие в воду — тонут. */
+  settlePickups(x, z, r) {
+    this.pickups = this.pickups.filter((c) => {
+      if (Math.hypot(c.x - x, c.z - z) > r) return true;
+      const h = heightAt(c.x, c.z);
+      if (h < 0.2) return false;
+      c.y = Math.min(c.y, h);
+      return true;
+    });
   }
 
   damage(p, dmg, by, cause) {
@@ -315,7 +344,7 @@ export class Game {
   }
 
   respawn(p) {
-    const sp = randomLandPoint(p.slot, Math.random, 0.25, 0.6);
+    const sp = randomLandPoint(p.slot, Math.random, 0.12, 0.45);
     Object.assign(p, { x: sp.x, y: sp.y, z: sp.z, vx: 0, vz: 0, hp: PLAYER.hp, dead: false, mounted: false, invulnUntil: this.time + PLAYER.invuln });
     this.events.push({ e: 'respawn', s: p.slot, x: r2(sp.x), y: r2(sp.y), z: r2(sp.z) });
   }
@@ -326,7 +355,7 @@ export class Game {
       this.nextPickupAt = this.time + a + Math.random() * (b - a);
       for (const p of this.players) {
         if (p.out || this.pickups.some((c) => c.island === p.slot)) continue;
-        const sp = randomLandPoint(p.slot, Math.random, 0.25, 0.75);
+        const sp = randomLandPoint(p.slot, Math.random, 0.15, 0.7);
         const kind = PICKUP_TYPES[Math.floor(Math.random() * PICKUP_TYPES.length)];
         this.pickups.push({ id: this.nextId++, island: p.slot, kind, x: sp.x, y: sp.y, z: sp.z, until: this.time + PICKUP.lifetime });
         this.events.push({ e: 'crate', s: p.slot, k: kind });
@@ -358,8 +387,9 @@ export class Game {
   // ---------- Снапшот ----------
 
   snapshot() {
+    this.use();
     for (const s of this.shells) {
-      const tr = trajectory(s, { x: s.vx, y: s.vy, z: s.vz }, s.kind, 1 / 20, 12, false);
+      const tr = trajectory(s, { x: s.vx, y: s.vy, z: s.vz }, s.kind, 1 / 20, 20, false);
       s.pred = tr.impact;
     }
     const ev = this.events;

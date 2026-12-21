@@ -39,9 +39,20 @@ Open http://localhost:3000, enter a name and press "Играть" (Play). The se
 - `shared/`: constants, terrain, ballistics (shared by server and client)
 - `client/`: Three.js rendering, input, interpolation, effects, HUD, WebAudio sound
 
+## 3D models
+
+The game uses models from free packs under the **CC0** licence (public domain):
+- [Quaternius — Pirate Kit](https://quaternius.com/packs/piratekit.html): pirate characters with animations, palms, rocks, chest, cannonballs, bombs, ships, pier.
+- [Quaternius — Stylized Nature MegaKit](https://quaternius.itch.io/stylized-nature-megakit): bushes, ferns, flowers, grass.
+
+Only the models the game needs (about 13 MB, ~3–4 MB after gzip) live in `client/models/`. The full packs go in `assets/`, which is not committed. To rebuild `client/models/` from them, run `tools/build-assets.sh` (macOS, uses `sips` to shrink textures to 512 px).
+
+The character is chosen in the menu or lobby: Captain Barbarossa, Anne, Henry, Mako, Sharky, Skeleton.
+
 ## Tests
 
 ```bash
 npm test                  # simulation (aiming, damage, respawn, full bot match) + WebSocket integration
 node test/screenshot.js   # screenshots in headless Chrome -> /tmp/islandfight-shots
+DUMMIES=1 CLOSEUPS=1 node test/screenshot.js   # passive players instead of bots + close-ups
 ```
