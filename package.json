@@ -1,0 +1,15 @@
+{
+  "name": "island-fight",
+  "version": "1.0.0",
+  "description": "3D браузерная онлайн-игра на 3 игрока: перестрелка гигантскими пушками между островами",
+  "type": "module",
+  "scripts": {
+    "start": "node server/index.js",
+    "test": "node test/sim.js && node test/bots.js"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "three": "^0.187.0",
+    "ws": "^8.23.4"
+  }
+}

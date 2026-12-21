@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Island Fight — битва островов</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🏝️</text></svg>" />
+<link rel="stylesheet" href="/client/style.css" />
+<script type="importmap">
+{ "imports": { "three": "/node_modules/three/build/three.module.js", "three/addons/": "/node_modules/three/examples/jsm/" } }
+</script>
+</head>
+<body>
+<div id="game"></div>
+
+<!-- HUD -->
+<div id="hud" class="hidden">
+  <div id="scoreboard"></div>
+  <div id="killfeed"></div>
+  <div id="center-msg"></div>
+  <div id="warning" class="hidden">⚠ СНАРЯД ЛЕТИТ В ТЕБЯ — БЕГИ!</div>
+  <div id="hint"></div>
+  <div id="crosshair" class="hidden"></div>
+  <div id="bottom-left">
+    <div id="lives"></div>
+    <div class="bar"><div id="hp-fill"></div><span id="hp-text"></span></div>
+  </div>
+  <div id="bottom-right">
+    <div id="weapon-box"><div id="weapon-name">Ядро</div><div id="weapon-sub">∞</div></div>
+    <div id="reload-box"><div id="reload-fill"></div><span id="reload-text">ГОТОВО</span></div>
+    <div id="power-box" class="hidden"><div id="power-fill"></div><span>МОЩНОСТЬ</span></div>
+  </div>
+  <div id="damage-vignette"></div>
+  <div id="help">WASD — бег · Shift — спринт · Space — прыжок · E — пушка · ЛКМ (удерживать) — заряд и выстрел · ПКМ — прицел · Tab — помощь</div>
+</div>
+
+<!-- Лобби -->
+<div id="menu" class="overlay">
+  <div class="panel">
+    <h1>🏝️ Island Fight</h1>
+    <p class="sub">Три острова. Три гигантские пушки. Один выживший.</p>
+    <div id="join-form">
+      <label>Имя <input id="name" maxlength="16" placeholder="Капитан" /></label>
+      <label>Код комнаты <input id="room" maxlength="8" placeholder="пусто — новая комната" /></label>
+      <button id="join-btn">Играть</button>
+      <div id="join-error" class="error"></div>
+    </div>
+    <div id="lobby" class="hidden">
+      <div class="room-line">Комната <b id="room-code"></b> <button id="copy-link" class="small">скопировать ссылку</button></div>
+      <div id="slots"></div>
+      <div id="lobby-status"></div>
+      <div class="row">
+        <button id="add-bot" class="secondary">+ Добавить бота</button>
+        <button id="rematch-btn" class="hidden">Реванш</button>
+      </div>
+    </div>
+    <div id="results" class="hidden"></div>
+    <div class="rules">
+      <b>Как играть.</b> Бегай по своему острову и уворачивайся: за ~1.5 с до падения чужого снаряда на земле появляется
+      <span style="color:#ff5050">красный круг</span>. Подойди к пушке в центре и нажми <b>E</b>, удерживай ЛКМ для заряда, отпусти — выстрел.
+      Целься в игроков, а не в остров, и бери упреждение. Светящиеся ящики дают временное оружие:
+      кассетную бомбу, самонаводящуюся ракету, мега-бомбу и тройной залп. 3 жизни у каждого.
+    </div>
+  </div>
+</div>
+
+<script type="module" src="/client/main.js"></script>
+</body>
+</html>
