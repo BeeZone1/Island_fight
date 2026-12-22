@@ -60,7 +60,11 @@ The character is chosen in the menu or lobby: Captain Barbarossa, Anne, Henry, M
 
 ## Music
 
-Background music is the "Pirate Music Pack" (licensed for use in the game). Tracks play in random order with crossfades. The finished mp3s are in `client/music/` (~15 MB, committed). The raw archives (`Music/`, 1.4 GB) are not committed; `tools/build-music.sh` rebuilds the mp3s from them (needs bsdtar and ffmpeg). The cannon shot sound is `client/sounds/kurlik.mp3`.
+Background music is the "Pirate Music Pack" (6 tracks, licensed for use in the game). Tracks play in random order: the shuffle is remembered between page reloads, every track plays once per round, and the same track never plays twice in a row. The finished mp3s are in `client/music/` (~15 MB) and are committed, so a hosted copy (e.g. on Render) plays them too. The raw unpacked pack (`Music/`, 2 GB) is not committed; `tools/build-music.sh` rebuilds the mp3s from `Music/<Track>/` folders (needs ffmpeg). The cannon shot sound is `client/sounds/kurlik.mp3`.
+
+## Deploying (Render and similar)
+
+Start command `npm start`, build command `npm install`, Node 20+. The server listens on the `PORT` that the host provides, and WebSocket works over wss automatically. Everything the game needs (models, music, sounds) is in git. The browser only starts the music after the first tap/click ("Играть"), which is a browser rule.
 
 ## Tests
 
