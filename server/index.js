@@ -12,7 +12,7 @@ import { TICK_RATE, MAX_PLAYERS, SKINS } from '../shared/config.js';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PORT = Number(process.env.PORT) || 3000;
 const ALLOWED = ['/client/', '/shared/', '/node_modules/three/build/', '/node_modules/three/examples/jsm/'];
-const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css', '.json': 'application/json', '.png': 'image/png', '.ico': 'image/x-icon', '.gltf': 'model/gltf+json', '.bin': 'application/octet-stream' };
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css', '.json': 'application/json', '.png': 'image/png', '.ico': 'image/x-icon', '.gltf': 'model/gltf+json', '.bin': 'application/octet-stream', '.mp3': 'audio/mpeg' };
 const GZIP = new Set(['.html', '.js', '.css', '.json', '.gltf', '.bin']);
 const gzCache = new Map(); // файл -> { mtime, data }
 
@@ -31,7 +31,22 @@ const server = http.createServer((req, res) => {
     // если файл не менялся, — после обновления моделей никто не застрянет на старых
     const lastMod = new Date(Math.floor(st.mtimeMs / 1000) * 1000).toUTCString();
     if (req.headers['if-modified-since'] === lastMod) return res.writeHead(304).end();
-    const headers = { 'Content-Type': MIME[ext] || 'application/octet-stream', 'Cache-Control': 'no-cache', 'Last-Modified': lastMod };
+    const headers = { 'Content-Type': MIME[ext] || 'application/octet-stream', 'Cache-Control': 'no-cache', 'Last-Modified': lastMod, 'Accept-Ranges': 'bytes' };
+    // музыка: отдаём кусками по Range — так браузер начинает играть, не скачав трек целиком
+    const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
+    if (range && ext === '.mp3') {
+      const start = range[1] ? Number(range[1]) : Math.max(0, st.size - Number(range[2]));
+      const end = range[1] && range[2] ? Math.min(Number(range[2]), st.size - 1) : st.size - 1;
+      if (start > end || start >= st.size) return res.writeHead(416, { 'Content-Range': `bytes */${st.size}` }).end();
+      res.writeHead(206, { ...headers, 'Content-Range': `bytes ${start}-${end}/${st.size}`, 'Content-Length': end - start + 1 });
+      fs.createReadStream(file, { start, end }).pipe(res);
+      return;
+    }
+    if (ext === '.mp3') {
+      res.writeHead(200, { ...headers, 'Content-Length': st.size });
+      fs.createReadStream(file).pipe(res);
+      return;
+    }
     const gz = GZIP.has(ext) && /\bgzip\b/.test(req.headers['accept-encoding'] || '');
     fs.readFile(file, (err2, data) => {
       if (err2) return res.writeHead(404).end('Not found');
@@ -141,16 +156,27 @@ class Room {
   }
 
   afterChange() {
-    const full = this.slots.every(Boolean);
+    const present = this.slots.filter(Boolean);
+    const full = present.length === MAX_PLAYERS;
     if (this.phase === 'lobby' && full) {
-      this.phase = 'countdown';
-      this.countdown = 3.99;
-    } else if (this.phase === 'over' && full && this.slots.every((s) => s.rematch)) {
-      this.phase = 'countdown';
-      this.countdown = 3.99;
-    } else if (this.phase === 'over' && !full) {
+      this.beginCountdown(); // втроём — старт сам
+    } else if (this.phase === 'over' && present.length >= 2 && present.every((s) => s.rematch)) {
+      this.beginCountdown(); // реванш, когда все присутствующие готовы
+    } else if ((this.phase === 'over' || this.phase === 'countdown') && present.length < 2) {
       this.phase = 'lobby';
     }
+    this.syncLobby();
+  }
+
+  beginCountdown() {
+    this.phase = 'countdown';
+    this.countdown = 3.99;
+  }
+
+  /** Кнопка «Начать бой»: можно начинать при 2+ игроках, третий остров останется пустым. */
+  requestStart() {
+    if (this.phase !== 'lobby' || this.slots.filter(Boolean).length < 2) return;
+    this.beginCountdown();
     this.syncLobby();
   }
 
@@ -162,9 +188,10 @@ class Room {
 
   start() {
     this.phase = 'playing';
-    for (const s of this.slots) s.rematch = false;
-    this.game = new Game(this.slots.map((s) => ({ name: s.name, isBot: s.isBot })));
-    this.broadcast({ type: 'start', players: this.slots.map((s, i) => ({ s: i, name: s.name, isBot: s.isBot, skin: s.skin })), spawns: this.game.spawnInfo() });
+    for (const s of this.slots) if (s) s.rematch = false;
+    // пустой слот (игра вдвоём) передаётся как null — его остров остаётся без игрока
+    this.game = new Game(this.slots.map((s) => (s ? { name: s.name, isBot: s.isBot } : null)));
+    this.broadcast({ type: 'start', players: this.slots.map((s, i) => (s ? { s: i, name: s.name, isBot: s.isBot, skin: s.skin } : null)), spawns: this.game.spawnInfo() });
   }
 
   tick(dt) {
@@ -194,6 +221,9 @@ class Room {
     switch (m.type) {
       case 'addBot':
         this.addBot();
+        break;
+      case 'start':
+        this.requestStart();
         break;
       case 'kick':
         this.kick(m.slot | 0);

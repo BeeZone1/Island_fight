@@ -2,7 +2,15 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+<!-- телефон: «На экран Домой» открывает игру во весь экран, как приложение -->
+<link rel="manifest" href="/client/manifest.json" />
+<meta name="mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+<meta name="apple-mobile-web-app-title" content="Island Fight" />
+<meta name="theme-color" content="#0b1520" />
+<link rel="apple-touch-icon" href="/client/icons/apple-touch-icon.png" />
 <title>Island Fight — битва островов</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🏝️</text></svg>" />
 <link rel="stylesheet" href="/client/style.css" />
@@ -13,12 +21,18 @@
 <body>
 <div id="game"></div>
 
+<!-- сенсорное управление (заполняется client/touch.js) -->
+<div id="touch" class="hidden"></div>
+
+<!-- на телефоне в вертикальной ориентации -->
+<div id="rotate"><div>📱↻<br />Поверните телефон горизонтально</div></div>
+
 <!-- HUD -->
 <div id="hud" class="hidden">
   <div id="scoreboard"></div>
   <div id="killfeed"></div>
   <div id="center-msg"></div>
-  <div id="warning" class="hidden">⚠ СНАРЯД ЛЕТИТ В ТЕБЯ — БЕГИ!</div>
+  <canvas id="minimap" width="220" height="220"></canvas>
   <div id="hint"></div>
   <div id="crosshair" class="hidden"></div>
   <div id="bottom-left">
@@ -31,7 +45,7 @@
     <div id="power-box" class="hidden"><div id="power-fill"></div><span>МОЩНОСТЬ</span></div>
   </div>
   <div id="damage-vignette"></div>
-  <div id="help">WASD — бег · Shift — спринт · Space — прыжок · E — пушка · ЛКМ (удерживать) — заряд и выстрел · ПКМ — прицел · Tab — помощь · Esc — меню</div>
+  <div id="help">WASD — бег · Shift — спринт · Space — прыжок · E — пушка · ЛКМ (удерживать) — заряд и выстрел · ПКМ — прицел · G — режим духа · M — музыка · Tab — помощь · Esc — меню</div>
 </div>
 
 <!-- Меню во время боя (Esc) -->
@@ -40,6 +54,8 @@
     <h2>Меню</h2>
     <p class="sub">Игра онлайн — бой продолжается, пока ты в меню.</p>
     <button id="resume-btn">Продолжить бой</button>
+    <label class="slider">🎵 Музыка <input type="range" id="music-vol" min="0" max="100" /></label>
+    <label class="slider">🎯 Чувствительность пушки <span id="aim-sens-val"></span><input type="range" id="aim-sens" min="20" max="250" step="5" /></label>
     <button id="quit-btn" class="danger">Завершить раунд и выйти в главное меню</button>
     <p class="note">Твой персонаж выбудет из этого раунда, остальные доиграют без тебя.</p>
   </div>
@@ -54,6 +70,9 @@
       <label>Имя <input id="name" maxlength="16" placeholder="Капитан" /></label>
       <label>Персонаж <select id="skin"></select></label>
       <label>Код комнаты <input id="room" maxlength="8" placeholder="пусто — новая комната" /></label>
+      <label class="slider">🎵 Музыка <input type="range" id="menu-music-vol" min="0" max="100" /></label>
+      <label>Графика <select id="quality"></select></label>
+      <p class="tip mobile-only">Совет: в меню браузера выберите «На экран Домой» — игра будет открываться во весь экран.</p>
       <button id="join-btn">Играть</button>
       <div id="join-error" class="error"></div>
     </div>
@@ -63,6 +82,7 @@
       <label class="inline">Твой персонаж <select id="lobby-skin"></select></label>
       <div id="lobby-status"></div>
       <div class="row">
+        <button id="start-btn" class="hidden">Начать бой</button>
         <button id="add-bot" class="secondary">+ Добавить бота</button>
         <button id="rematch-btn" class="hidden">Реванш</button>
         <button id="menu-btn" class="secondary">В главное меню</button>
@@ -70,10 +90,10 @@
     </div>
     <div id="results" class="hidden"></div>
     <div class="rules">
-      <b>Как играть.</b> Бегай по своему острову и уворачивайся: за ~1.5 с до падения чужого снаряда на земле появляется
-      <span style="color:#ff5050">красный круг</span>. Подойди к пушке в центре и нажми <b>E</b>, удерживай ЛКМ для заряда, отпусти — выстрел.
-      Целься в игроков, а не в остров, и бери упреждение. Светящиеся ящики дают временное оружие:
-      кассетную бомбу, самонаводящуюся ракету, мега-бомбу и тройной залп. 3 жизни у каждого.
+      <b>Как играть.</b> Бегай по своему острову и не стой на месте — следи за летящими ядрами.
+      Подойди к пушке в центре и нажми <b>E</b>, удерживай ЛКМ для заряда, отпусти — выстрел.
+      Целься в игроков и бери упреждение. Взрывы выкапывают ямы, в них вода. Сундуки дают временное оружие
+      (9 видов). 3 жизни у каждого. Играть можно вдвоём или втроём. <b>G</b> — режим духа, <b>M</b> — музыка.
     </div>
   </div>
 </div>

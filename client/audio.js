@@ -17,6 +17,12 @@ export class Sound {
     this.master.gain.value = 0.5;
     const comp = this.ctx.createDynamicsCompressor();
     this.master.connect(comp).connect(this.ctx.destination);
+    // звук выстрела пушки — из файла (client/sounds/kurlik.mp3)
+    fetch('/client/sounds/kurlik.mp3')
+      .then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(r.status))))
+      .then((b) => this.ctx.decodeAudioData(b))
+      .then((buf) => (this.shotBuf = buf))
+      .catch(() => {}); // нет файла — остаётся синтезированный выстрел
     const len = this.ctx.sampleRate * 2;
     this.noise = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
     const d = this.noise.getChannelData(0);
@@ -63,6 +69,15 @@ export class Sound {
 
   cannon(dist) {
     const v = this.vol(dist, 30);
+    if (this.shotBuf) {
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.shotBuf;
+      const g = this.ctx.createGain();
+      g.gain.value = 1.2 * v;
+      src.connect(g).connect(this.master);
+      src.start();
+      return;
+    }
     this.noiseBurst({ dur: 1.2, freq: 900, sweepTo: 80, gain: 1.0 * v });
     this.tone({ freq: 90, to: 30, dur: 0.6, gain: 0.9 * v, type: 'sine' });
   }

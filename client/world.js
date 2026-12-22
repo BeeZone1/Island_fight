@@ -5,8 +5,11 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { ISLANDS, ISLAND_RADIUS, TEAM_COLORS, CANNON, CENTER_HEIGHT } from '/shared/config.js';
 import { islandHeight, baseIslandHeight, islandDecor, rng, heightAt, getCraterField, GRID_W } from '/shared/terrain.js';
 
-/** @param A модели окружения из assets.js (или null — тогда процедурная растительность) */
-export function buildWorld(scene, renderer, A = null) {
+/**
+ * @param A модели окружения из assets.js (или null — тогда процедурная растительность)
+ * @param Q пресет качества из quality.js
+ */
+export function buildWorld(scene, renderer, A = null, Q = { shadows: true, shadowMap: 2048, grass: 1, bushes: 1, flowers: 1, seaSegments: 400 }) {
   // ---------- небо и свет ----------
   const sky = new Sky();
   sky.scale.setScalar(10000);
@@ -26,11 +29,19 @@ export function buildWorld(scene, renderer, A = null) {
   scene.environmentIntensity = 0.35;
   scene.fog = new THREE.Fog(0x9fb4c4, 550, 1900);
 
-  scene.add(new THREE.HemisphereLight(0xbfdcff, 0x4a3a1a, 0.55));
+  const hemi = new THREE.HemisphereLight(0xbfdcff, 0x4a3a1a, 0.55);
+  scene.add(hemi);
+  // луна: мягкий голубой свет без теней (тени даёт только солнце)
+  const moon = new THREE.DirectionalLight(0x9db4ff, 0);
+  scene.add(moon, moon.target);
+  const moonDisc = makeGlowSprite(0xe8eeff, 260);
+  scene.add(moonDisc);
+  const stars = makeStars();
+  scene.add(stars);
   const sun = new THREE.DirectionalLight(0xffe6c4, 2.4);
   sun.position.copy(sunDir).multiplyScalar(250);
-  sun.castShadow = true;
-  sun.shadow.mapSize.set(2048, 2048);
+  sun.castShadow = Q.shadows;
+  if (Q.shadows) sun.shadow.mapSize.set(Q.shadowMap, Q.shadowMap);
   const sc = sun.shadow.camera;
   sc.left = sc.bottom = -130;
   sc.right = sc.top = 130;
@@ -67,7 +78,7 @@ export function buildWorld(scene, renderer, A = null) {
       .replace('#include <common>', '#include <common>\nvarying float vWave;')
       .replace('#include <dithering_fragment>', '#include <dithering_fragment>\n gl_FragColor.rgb += vec3(0.08) * smoothstep(0.5, 1.0, vWave);');
   };
-  const sea = new THREE.Mesh(new THREE.PlaneGeometry(4000, 4000, 400, 400), seaMat);
+  const sea = new THREE.Mesh(new THREE.PlaneGeometry(4000, 4000, Q.seaSegments, Q.seaSegments), seaMat);
   sea.rotation.x = -Math.PI / 2;
   sea.receiveShadow = false; // иначе длинная закатная тень острова обрезается границей теневой камеры
   scene.add(sea);
@@ -199,7 +210,7 @@ export function buildWorld(scene, renderer, A = null) {
     islandMeshes.push(mesh);
 
     // каменная площадка под пушку
-    const plat = new THREE.Mesh(new THREE.CylinderGeometry(10, 11, 1.2, 40), new THREE.MeshStandardMaterial({ color: 0x8c8378, roughness: 0.9 }));
+    const plat = new THREE.Mesh(new THREE.CylinderGeometry(9.3, 9.8, 1.2, 40), new THREE.MeshStandardMaterial({ color: 0x8c8378, roughness: 0.9 }));
     plat.position.set(I.x, CENTER_HEIGHT - 0.55, I.z);
     plat.receiveShadow = true;
     scene.add(plat);
@@ -241,7 +252,7 @@ export function buildWorld(scene, renderer, A = null) {
 
     // флаг команды на краю площадки
     const flag = makeFlag(TEAM_COLORS[i]);
-    flag.position.set(I.x + 9, CENTER_HEIGHT, I.z + 3);
+    flag.position.set(I.x + 7.6, CENTER_HEIGHT, I.z + 2.5); // внутри неразрушаемой зоны
     scene.add(flag);
   }
 
@@ -272,12 +283,15 @@ export function buildWorld(scene, renderer, A = null) {
       ['flower4', 1.0, 1.5],
     ];
     const bushes = decor.bushes.map((b, k) => ({ ...b, k: k % kinds.length }));
+    // на слабой графике оставляем только часть мелкой растительности (детерминированно, по индексу)
+    const keep = (j, frac) => (j * 0.618034) % 1 < frac;
     kinds.forEach(([name, a, b], k) => {
-      instances(A[name], bushes.filter((x) => x.k === k).map((x) => ({ x: x.x, y: x.y, z: x.z, rot: rand() * 6.28, s: a + rand() * (b - a), sink: 0.1 })), name !== 'flower3' && name !== 'flower4');
+      const flower = name === 'flower3' || name === 'flower4';
+      instances(A[name], bushes.filter((x, j) => x.k === k && keep(j, flower ? Q.flowers : Q.bushes)).map((x) => ({ x: x.x, y: x.y, z: x.z, rot: rand() * 6.28, s: a + rand() * (b - a), sink: 0.1 })), name !== 'flower3' && name !== 'flower4');
     });
     // трава — много мелких пучков, без теней
     const grass = [[], []];
-    for (let k = 0; k < 500; k++) {
+    for (let k = 0; k < Math.round(500 * Q.grass); k++) {
       const a = rand() * Math.PI * 2;
       const r = ISLAND_RADIUS * (0.1 + rand() * 0.8);
       const lx = Math.cos(a) * r;
@@ -359,7 +373,46 @@ export function buildWorld(scene, renderer, A = null) {
     return c;
   });
 
-  function update(dt, t, focus) {
+  // ---------- день и ночь ----------
+  const DAY_CYCLE = 120; // минута дня + минута ночи
+  const cDay = new THREE.Color(0xffe6c4), cDusk = new THREE.Color(0xff9a5a);
+  const fogDay = new THREE.Color(0x9fb4c4), fogNight = new THREE.Color(0x0a1222), fogDusk = new THREE.Color(0xc98a60);
+  const hemiSkyDay = new THREE.Color(0xbfdcff), hemiSkyNight = new THREE.Color(0x2a3c66);
+  const hemiGndDay = new THREE.Color(0x4a3a1a), hemiGndNight = new THREE.Color(0x0a0a12);
+  const sm = (a, b, x) => THREE.MathUtils.smoothstep(x, a, b);
+
+  /** tod — время суток в секундах (у всех игроков общее — время матча). */
+  function dayNight(tod, focus) {
+    const p = (tod / DAY_CYCLE + 0.06) % 1; // матч начинается ранним утром
+    const elev = Math.sin(p * Math.PI * 2) * THREE.MathUtils.degToRad(62); // > 0 — день
+    const az = THREE.MathUtils.degToRad(90 + p * 360); // восход на востоке, закат на западе
+    sunDir.setFromSphericalCoords(1, Math.PI / 2 - elev, az);
+    u.sunPosition.value.copy(sunDir);
+    const h = sunDir.y;
+    const day = sm(-0.1, 0.2, h);
+    const dusk = (1 - sm(0, 0.3, Math.abs(h))) * sm(-0.25, 0, h); // закат/рассвет у горизонта
+    u.rayleigh.value = 0.4 + 1.2 * day;
+    sun.intensity = 2.4 * sm(-0.03, 0.15, h);
+    sun.color.copy(cDusk).lerp(cDay, sm(0.05, 0.45, h));
+    hemi.intensity = 0.14 + 0.41 * day;
+    hemi.color.copy(hemiSkyNight).lerp(hemiSkyDay, day);
+    hemi.groundColor.copy(hemiGndNight).lerp(hemiGndDay, day);
+    scene.environmentIntensity = 0.06 + 0.29 * day;
+    scene.fog.color.copy(fogNight).lerp(fogDay, day).lerp(fogDusk, dusk * 0.55);
+    const night = 1 - sm(-0.15, 0.05, h);
+    moon.intensity = 0.5 * night;
+    moon.position.copy(focus).addScaledVector(sunDir, -250);
+    moon.target.position.copy(focus);
+    moonDisc.position.copy(focus).addScaledVector(sunDir, -4200);
+    moonDisc.material.opacity = night;
+    stars.material.opacity = night;
+    stars.position.copy(focus);
+    stars.rotation.y = tod * 0.004;
+    return { day, isNight: h < 0 };
+  }
+
+  function update(dt, t, focus, tod = t) {
+    dayNight(tod, focus);
     seaUniforms.uTime.value = t;
     sea.position.x = Math.round(focus.x / 10) * 10;
     sea.position.z = Math.round(focus.z / 10) * 10;
@@ -422,6 +475,46 @@ export function buildWorld(scene, renderer, A = null) {
   }
 
   return { islandMeshes, colliders, cannons, update, sun, applyCrater, resetTerrain };
+}
+
+// ---------- ночное небо ----------
+
+function makeStars() {
+  const n = 1800;
+  const pos = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) {
+    // только верхняя полусфера
+    const u1 = Math.random(), u2 = Math.random();
+    const phi = Math.acos(1 - u1 * 0.95);
+    const th = u2 * Math.PI * 2;
+    const r = 4400;
+    pos.set([Math.sin(phi) * Math.cos(th) * r, Math.cos(phi) * r, Math.sin(phi) * Math.sin(th) * r], i * 3);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  const m = new THREE.PointsMaterial({ color: 0xffffff, size: 2.2, sizeAttenuation: false, transparent: true, opacity: 0, depthWrite: false, fog: false });
+  const pts = new THREE.Points(g, m);
+  pts.frustumCulled = false;
+  pts.renderOrder = -1;
+  return pts;
+}
+
+function makeGlowSprite(color, size) {
+  const c = document.createElement('canvas');
+  c.width = c.height = 128;
+  const g = c.getContext('2d');
+  const gr = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+  gr.addColorStop(0, 'rgba(255,255,255,1)');
+  gr.addColorStop(0.35, 'rgba(255,255,255,0.95)');
+  gr.addColorStop(0.45, 'rgba(255,255,255,0.25)');
+  gr.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = gr;
+  g.fillRect(0, 0, 128, 128);
+  const tex = new THREE.CanvasTexture(c);
+  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, color, transparent: true, opacity: 0, depthWrite: false, fog: false }));
+  s.scale.setScalar(size);
+  s.renderOrder = -1;
+  return s;
 }
 
 // ---------- пушка ----------

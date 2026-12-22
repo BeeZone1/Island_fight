@@ -7,14 +7,19 @@ import { Sound } from './audio.js';
 import { Net } from './net.js';
 import { Hud } from './hud.js';
 import { loadEnvironment, loadGltf } from './assets.js';
-import { ISLANDS, TEAM_COLORS, CANNON, WEAPONS, PLAYER, MAX_PLAYERS, FALL_DAMAGE, SKINS } from '/shared/config.js';
+import { Music } from './music.js';
+import { Minimap } from './minimap.js';
+import { currentQuality, qualitySetting, setQualitySetting, QUALITY_OPTIONS } from './quality.js';
+import { TouchControls, enterFullscreen } from './touch.js';
+import { ISLANDS, TEAM_COLORS, CANNON, WEAPONS, PLAYER, MAX_PLAYERS, FALL_DAMAGE, SKINS, PICKUP } from '/shared/config.js';
 import { muzzlePos, aimDir, launch, trajectory, heightAt, shellGravity, digCrater, setCraterField, createCraterField } from '/shared/terrain.js';
 
 // ---------- рендер ----------
-const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+const Q = currentQuality(); // уровень графики: на телефоне по умолчанию «низкий»
+const renderer = new THREE.WebGLRenderer({ antialias: Q.antialias, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, Q.pixelRatio));
 renderer.setSize(window.innerWidth, window.innerHeight);
-renderer.shadowMap.enabled = true;
+renderer.shadowMap.enabled = Q.shadows;
 renderer.shadowMap.type = THREE.PCFShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 0.55;
@@ -26,6 +31,7 @@ const camera = new THREE.PerspectiveCamera(65, window.innerWidth / window.innerH
 const hud = new Hud();
 const sound = new Sound();
 const net = new Net();
+const music = new Music();
 
 // модели грузятся до построения мира; пока — кнопка «Играть» неактивна
 const joinBtn = hud.el['join-btn'];
@@ -40,8 +46,9 @@ joinBtn.textContent = 'Играть';
 // персонажей подгружаем фоном, чтобы к старту матча они были в кеше
 for (const k of SKINS) loadGltf(`/client/models/pirate/Characters_${k.id}.gltf`).catch(() => {});
 
-const world = buildWorld(scene, renderer, A);
-const fx = new Effects(scene, world.islandMeshes, A);
+const world = buildWorld(scene, renderer, A, Q);
+const fx = new Effects(scene, world.islandMeshes, A, Q.particles);
+const minimap = new Minimap(document.getElementById('minimap'));
 
 window.addEventListener('resize', () => {
   camera.aspect = window.innerWidth / window.innerHeight;
@@ -68,8 +75,13 @@ const S = {
   sendT: 0,
   reloadLeft: 0,
   myState: null,
-  warned: new Set(),
   lastCountdown: null,
+  sens: Number(localStorage.getItem('if_aim_sens') ?? 1), // множитель чувствительности пушки
+  ghost: false, // режим духа-наблюдателя (G)
+  ghostPos: new THREE.Vector3(),
+  ghostYaw: 0,
+  ghostPitch: -0.3,
+  mapT: 0,
 };
 const keys = {};
 
@@ -101,6 +113,38 @@ roomInput.value = new URLSearchParams(location.search).get('room') || '';
 hud.el['join-btn'].onclick = join;
 for (const el of [nameInput, roomInput]) el.addEventListener('keydown', (e) => e.key === 'Enter' && join());
 hud.el['add-bot'].onclick = () => net.send({ type: 'addBot' });
+document.getElementById('start-btn').onclick = () => net.send({ type: 'start' });
+
+const qualitySel = document.getElementById('quality');
+qualitySel.innerHTML = QUALITY_OPTIONS.map(([v, n]) => `<option value="${v}">${n}${v === 'auto' ? ` (сейчас: ${Q.name.toLowerCase()})` : ''}</option>`).join('');
+qualitySel.value = qualitySetting();
+qualitySel.onchange = () => {
+  setQualitySetting(qualitySel.value);
+  location.reload(); // графика пересоздаётся с нуля
+};
+
+// громкость музыки (в главном меню и в меню Esc) и чувствительность пушки
+const musicSliders = [document.getElementById('music-vol'), document.getElementById('menu-music-vol')];
+const sensSlider = document.getElementById('aim-sens');
+function syncMusicUi() {
+  for (const el of musicSliders) el.value = String(Math.round((music.muted ? 0 : music.vol) * 100));
+}
+for (const el of musicSliders) {
+  el.oninput = () => {
+    music.setVolume(Number(el.value) / 100);
+    music.toggleMute(Number(el.value) === 0);
+    music.start();
+    syncMusicUi();
+  };
+}
+sensSlider.value = String(Math.round(S.sens * 100));
+sensSlider.oninput = () => {
+  S.sens = Number(sensSlider.value) / 100;
+  localStorage.setItem('if_aim_sens', String(S.sens));
+  document.getElementById('aim-sens-val').textContent = `${sensSlider.value}%`;
+};
+document.getElementById('aim-sens-val').textContent = `${sensSlider.value}%`;
+syncMusicUi();
 hud.el['rematch-btn'].onclick = () => net.send({ type: 'rematch' });
 hud.el['copy-link'].onclick = () => {
   const url = `${location.origin}/?room=${hud.el['room-code'].textContent}`;
@@ -111,6 +155,8 @@ hud.el['copy-link'].onclick = () => {
 
 async function join() {
   sound.unlock();
+  music.start();
+  enterFullscreen();
   hud.joinError('');
   const name = nameInput.value.trim() || 'Капитан';
   localStorage.setItem('if_name', name);
@@ -172,7 +218,7 @@ net.on('over', (m) => {
 
 function startMatch(m) {
   S.phase = 'playing';
-  m.players.forEach((p) => (hud.names[p.s] = p.name));
+  m.players.forEach((p) => p && (hud.names[p.s] = p.name));
   hud.showMenu(false);
   hud.hideResults();
   hud.showHud(true);
@@ -180,18 +226,21 @@ function startMatch(m) {
   net.reset();
   fx.clearDynamic();
   resetTerrain();
-  for (const c of S.chars) scene.remove(c.group);
+  for (const c of S.chars) if (c) scene.remove(c.group);
+  // пустой остров (игра вдвоём) — без персонажа
   S.chars = m.players.map((p) => {
+    if (!p) return null;
     const c = new Character(TEAM_COLORS[p.s], p.s === S.slot ? null : p.name, A ? p.skin : null);
     scene.add(c.group);
     return c;
   });
+  S.ghost = false;
+  minimap.reset();
   S.me = new LocalPlayer(S.slot, world.colliders[S.slot]);
   const sp = m.spawns[S.slot];
   S.me.teleport(sp.x, sp.y, sp.z);
   S.mounted = S.serverMounted = false;
   S.charging = false;
-  S.warned.clear();
   m.spawns.forEach((s) => world.cannons[s.s].setAim(s.yaw, s.pitch));
   S.aimYaw = sp.yaw;
   S.aimPitch = sp.pitch;
@@ -230,6 +279,7 @@ document.addEventListener('pointerlockchange', () => {
 function resetTerrain() {
   setCraterField(createCraterField());
   world.resetTerrain();
+  minimap.reset();
 }
 
 function backToMenu() {
@@ -241,8 +291,9 @@ function backToMenu() {
   S.myState = null;
   S.mounted = S.serverMounted = false;
   S.charging = false;
-  for (const c of S.chars) scene.remove(c.group);
+  for (const c of S.chars) if (c) scene.remove(c.group);
   S.chars = [];
+  S.ghost = false;
   fx.clearDynamic();
   net.reset();
   previewLine.visible = false;
@@ -260,28 +311,65 @@ function backToMenu() {
 
 // ---------- ввод ----------
 function lockPointer() {
+  if (touch.active) return; // на телефоне захвата мыши нет — управление пальцами
   try {
     canvas.requestPointerLock?.()?.catch?.(() => {});
   } catch {}
 }
 canvas.addEventListener('click', () => {
   sound.unlock();
+  music.start();
   if (S.phase === 'playing' && document.pointerLockElement !== canvas) lockPointer();
 });
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
-document.addEventListener('mousemove', (e) => {
-  if (document.pointerLockElement !== canvas || S.phase !== 'playing') return;
-  if (S.mounted) {
-    const k = S.zoom ? 0.0007 : 0.0022;
-    S.aimYaw -= e.movementX * k;
-    S.aimPitch = THREE.MathUtils.clamp(S.aimPitch - e.movementY * k, CANNON.pitchMin, CANNON.pitchMax);
+/** Поворот обзора/пушки на dx, dy пикселей (мышь или свайп). */
+function onLook(dx, dy) {
+  if (S.phase !== 'playing' && !S.ghost) return;
+  if (S.ghost) {
+    S.ghostYaw -= dx * 0.0025;
+    S.ghostPitch = THREE.MathUtils.clamp(S.ghostPitch - dy * 0.0025, -1.5, 1.5);
+  } else if (S.mounted) {
+    const k = (S.zoom ? 0.0003 : 0.0009) * S.sens;
+    S.aimYaw -= dx * k;
+    S.aimPitch = THREE.MathUtils.clamp(S.aimPitch - dy * k, CANNON.pitchMin, CANNON.pitchMax);
   } else {
-    S.camYaw -= e.movementX * 0.003;
-    S.camPitch = THREE.MathUtils.clamp(S.camPitch + e.movementY * 0.003, -0.25, 1.3);
+    S.camYaw -= dx * 0.003;
+    S.camPitch = THREE.MathUtils.clamp(S.camPitch + dy * 0.003, -0.25, 1.3);
   }
+}
+document.addEventListener('mousemove', (e) => {
+  if (document.pointerLockElement === canvas) onLook(e.movementX, e.movementY);
+});
+
+// сенсорное управление (телефон/планшет)
+const touch = new TouchControls(document.getElementById('touch'), {
+  look: (dx, dy) => onLook(dx, dy),
+  fireDown: () => {
+    if (S.phase === 'playing' && S.mounted && !S.ghost) {
+      S.charging = true;
+      S.chargeT = 0;
+    }
+  },
+  fireUp: () => {
+    if (S.charging) {
+      S.charging = false;
+      fire();
+    }
+  },
+  jump: (on) => (keys.Space = on),
+  down: (on) => (keys.KeyC = on),
+  mount: () => S.phase === 'playing' && !S.ghost && toggleMount(),
+  zoom: () => (S.zoom = !S.zoom),
+  ghost: () => (S.phase === 'playing' || S.phase === 'over') && toggleGhost(),
+  menu: () => S.phase === 'playing' && showPause(true),
+  music: () => {
+    const muted = music.toggleMute();
+    syncMusicUi();
+    hud.feed(muted ? '🔇 Музыка выключена' : '🎵 Музыка включена');
+  },
 });
 document.addEventListener('mousedown', (e) => {
-  if (S.phase !== 'playing' || document.pointerLockElement !== canvas) return;
+  if (S.phase !== 'playing' || document.pointerLockElement !== canvas || S.ghost) return;
   if (e.button === 0 && S.mounted) {
     S.charging = true;
     S.chargeT = 0;
@@ -304,7 +392,13 @@ document.addEventListener('keydown', (e) => {
     e.preventDefault();
     hud.toggleHelp();
   }
-  if (e.code === 'KeyE' && !e.repeat && S.phase === 'playing') toggleMount();
+  if (e.code === 'KeyE' && !e.repeat && S.phase === 'playing' && !S.ghost) toggleMount();
+  if (e.code === 'KeyG' && !e.repeat && (S.phase === 'playing' || S.phase === 'over')) toggleGhost();
+  if (e.code === 'KeyM' && !e.repeat) {
+    const muted = music.toggleMute();
+    syncMusicUi();
+    hud.feed(muted ? '🔇 Музыка выключена (M)' : '🎵 Музыка включена (M)');
+  }
   if (e.code === 'Space') e.preventDefault();
 });
 document.addEventListener('keyup', (e) => (keys[e.code] = false));
@@ -312,6 +406,21 @@ window.addEventListener('blur', () => {
   for (const k in keys) keys[k] = false;
   S.charging = false;
 });
+
+/** Режим духа: камера отделяется от тела и свободно летает; тело остаётся на месте. */
+function toggleGhost() {
+  S.ghost = !S.ghost;
+  S.charging = false;
+  S.zoom = false;
+  if (S.ghost) {
+    S.ghostPos.copy(camera.position);
+    const d = new THREE.Vector3();
+    camera.getWorldDirection(d);
+    S.ghostYaw = Math.atan2(-d.x, -d.z);
+    S.ghostPitch = Math.asin(THREE.MathUtils.clamp(d.y, -1, 1));
+  }
+  lockPointer();
+}
 
 function toggleMount() {
   const p = S.myState;
@@ -390,7 +499,11 @@ function handleEvent(e, m) {
     }
     case 'boom': {
       // та же воронка, что выкопал сервер (те же округлённые координаты и тот же порядок)
-      world.applyCrater(digCrater(e.x, e.z, e.k));
+      const crater = digCrater(e.x, e.z, e.k);
+      if (crater) {
+        world.applyCrater(crater);
+        minimap.crater(e.x, e.z, WEAPONS[e.k].crater.r);
+      }
       fx.explosion(e.x, e.y, e.z, e.k, e.w, camPos);
       const d = camPos.distanceTo(new THREE.Vector3(e.x, e.y, e.z));
       if (e.w) sound.splash(d);
@@ -402,9 +515,9 @@ function handleEvent(e, m) {
       sound.explosion(camPos.distanceTo(new THREE.Vector3(e.x, e.y, e.z)), 0.4);
       break;
     case 'hit':
-      if (e.d > 0 && !m.players[e.s]?.d) S.chars[e.s]?.playOnce('HitReact');
+      if (e.d > 0 && !e.burn && !m.players[e.s]?.d) S.chars[e.s]?.playOnce('HitReact');
       if (e.s === S.slot) {
-        S.me?.knock(e.kx, e.ky, e.kz);
+        if (!e.burn) S.me?.knock(e.kx, e.ky, e.kz); // огонь напалма жжёт, но не отбрасывает
         if (e.d > 0) {
           hud.damage(e.d);
           sound.hit();
@@ -416,7 +529,7 @@ function handleEvent(e, m) {
       }
       break;
     case 'kill': {
-      const cause = { water: 'утонул', normal: '💣', triple: '💣💣💣', cluster: '🎆', bomblet: '🎆', homing: '🚀', mega: '☢️' }[e.c] ?? '💥';
+      const cause = e.c === 'water' ? 'утонул' : WEAPONS[e.c]?.icon ?? '💥';
       const pos = playerPos(e.v);
       fx.deathPuff(pos.x, pos.y, pos.z, TEAM_COLORS[e.v]);
       if (e.k >= 0) hud.feed(`${hud.name(e.k)} ${cause} ${hud.name(e.v)}${e.out ? ' — выбыл!' : ''}`);
@@ -444,7 +557,7 @@ function handleEvent(e, m) {
       fx.pickupBurst(pos.x, pos.y, pos.z, e.k);
       if (e.s === S.slot) {
         sound.pickup();
-        hud.center(`${WEAPONS[e.k].name}!<small>${WEAPONS[e.k].desc} · 3 выстрела</small>`);
+        hud.center(`${WEAPONS[e.k].name}!<small>${WEAPONS[e.k].desc} · выстрелов: ${WEAPONS[e.k].shots ?? PICKUP.shots}</small>`);
         setTimeout(() => hud.center(''), 1800);
       } else hud.feed(`${hud.name(e.s)} подобрал: ${WEAPONS[e.k].name}`);
       break;
@@ -454,6 +567,13 @@ function handleEvent(e, m) {
         sound.crate();
         hud.feed(`📦 На твоём острове ящик: <b>${WEAPONS[e.k].name}</b>`);
       }
+      break;
+    case 'bounce':
+      fx.pop(e.x, e.y + 0.5, e.z, 0.5);
+      sound.explosion(camPos.distanceTo(new THREE.Vector3(e.x, e.y, e.z)), 0.25);
+      break;
+    case 'burn':
+      fx.burnZone(e.x, e.y, e.z, e.r, e.t);
       break;
     case 'left':
       hud.feed(`${hud.name(e.s)} покинул игру`);
@@ -472,10 +592,16 @@ function frame(ts) {
   const dt = Math.min(0.05, timer.getDelta());
   elapsed += dt;
   if (S.phase === 'playing' || S.phase === 'over') updateGame(dt);
-  else if (S.phase !== 'probe') menuCamera(); // 'probe' — ручная камера для тестов
+  else {
+    touch.setMode({ visible: false });
+    if (S.phase !== 'probe') menuCamera(); // 'probe' — ручная камера для тестов
+  }
   fx.update(dt);
   hud.update(dt);
-  world.update(dt, elapsed, S.me && S.phase !== 'menu' && S.phase !== 'lobby' ? S.me.pos : camTarget.set(0, 0, 0));
+  music.update(dt);
+  // время суток в бою — по часам матча (одинаково у всех игроков), в меню — локальное
+  const inMatch = S.phase === 'playing' || S.phase === 'over';
+  world.update(dt, elapsed, S.me && S.phase !== 'menu' && S.phase !== 'lobby' ? S.me.pos : camTarget.set(0, 0, 0), inMatch ? net.serverNow() : elapsed);
   renderer.render(scene, camera);
   requestAnimationFrame(frame);
 }
@@ -496,14 +622,19 @@ function updateGame(dt) {
 
   // ввод → локальная физика
   if (me && alive && S.phase === 'playing') {
-    if (S.mounted) {
-      const r = (S.zoom ? 0.25 : 0.8) * dt;
+    if (S.mounted && !S.ghost) {
+      const r = (S.zoom ? 0.12 : 0.35) * S.sens * dt;
+      // джойстик за пушкой — плавная доводка наводки
+      S.aimYaw -= touch.move.x * r;
+      S.aimPitch = THREE.MathUtils.clamp(S.aimPitch + touch.move.y * r * 0.6, CANNON.pitchMin, CANNON.pitchMax);
       if (keys.KeyA || keys.ArrowLeft) S.aimYaw += r;
       if (keys.KeyD || keys.ArrowRight) S.aimYaw -= r;
       if (keys.KeyW || keys.ArrowUp) S.aimPitch = Math.min(CANNON.pitchMax, S.aimPitch + r * 0.6);
       if (keys.KeyS || keys.ArrowDown) S.aimPitch = Math.max(CANNON.pitchMin, S.aimPitch - r * 0.6);
     }
-    const input = { f: keys.KeyW || keys.ArrowUp, b: keys.KeyS || keys.ArrowDown, l: keys.KeyA || keys.ArrowLeft, r: keys.KeyD || keys.ArrowRight, sprint: keys.ShiftLeft || keys.ShiftRight, jump: keys.Space };
+    const input = S.ghost
+      ? {} // дух управляет камерой, тело стоит
+      : { f: keys.KeyW || keys.ArrowUp, b: keys.KeyS || keys.ArrowDown, l: keys.KeyA || keys.ArrowLeft, r: keys.KeyD || keys.ArrowRight, sprint: keys.ShiftLeft || keys.ShiftRight || touch.sprint, jump: keys.Space, ax: touch.move.x, ay: touch.move.y };
     const res = me.update(dt, input, S.camYaw, S.mounted, S.aimYaw);
     if (res === 'fell') net.send({ type: 'fell' });
     if (S.charging) S.chargeT += dt;
@@ -553,7 +684,6 @@ function updateGame(dt) {
 
   // снаряды и ящики — экстраполяция последнего снапшота к «сейчас»
   const last = net.latest();
-  let danger = false;
   if (last) {
     const dts = THREE.MathUtils.clamp(now - last.t, 0, 0.25);
     const shells = last.shells.map((s) => {
@@ -562,42 +692,55 @@ function updateGame(dt) {
     });
     fx.syncShells(shells, elapsed, S.slot);
     fx.syncCrates(last.pickups, elapsed);
-    if (me && alive) {
-      for (const s of shells) {
-        if (s.o === S.slot || s.pt > 1.6) continue;
-        const R = (WEAPONS[s.k] ?? WEAPONS.normal).radius;
-        if (Math.hypot(s.px - me.pos.x, s.pz - me.pos.z) < R + 1.5) {
-          danger = true;
-          if (!S.warned.has(s.id)) {
-            S.warned.add(s.id);
-            sound.whistle();
-          }
-        }
-      }
+    // мини-карта ~10 раз в секунду
+    S.mapT -= dt;
+    if (S.mapT <= 0) {
+      S.mapT = 0.1;
+      minimap.draw({
+        mySlot: S.slot,
+        players: last.players.map((p) => {
+          if (p.e || !S.chars[p.s]) return null;
+          const pos = p.s === S.slot && me ? me.pos : S.chars[p.s].group.position;
+          return { s: p.s, x: pos.x, z: pos.z, dead: !!p.d || !!p.o };
+        }),
+        me: me && alive && !out ? { x: me.pos.x, z: me.pos.z, ry: S.mounted ? S.aimYaw : me.ry } : null,
+        aim: S.mounted ? { yaw: S.aimYaw } : null,
+        shells,
+        crates: last.pickups,
+        cam: { x: camera.position.x, z: camera.position.z, ghost: S.ghost },
+      });
     }
   }
 
   // HUD
-  hud.warning(danger && S.phase === 'playing');
   hud.me(my, S.reloadLeft);
   hud.power(S.charging, currentPower());
   if (S.phase === 'playing') {
-    if (out) hud.center('Ты выбыл<small>наблюдай за боем</small>');
+    if (out) hud.center(S.ghost ? '' : 'Ты выбыл<small>наблюдай за боем</small>');
     else if (my && my.d) hud.center(`Ты погиб<small>возрождение через ${Math.ceil(my.rs)}…</small>`);
     else if (hud.el['center-msg'].textContent.startsWith('Ты')) hud.center('');
-    if (!alive || out) hud.hint('');
-    else if (S.mounted) hud.hint('Мышь — наводка · ЛКМ удерживать — заряд · ПКМ — прицел · E — слезть');
-    else if (me?.canMount()) hud.hint('E — сесть за пушку');
-    else if (document.pointerLockElement !== canvas) hud.hint('Кликни по экрану, чтобы управлять');
+    const T = touch.active;
+    if (S.ghost) hud.hint(T ? '👻 Режим духа · джойстик — полёт · ⤒/⤓ — вверх/вниз · 👻 — вернуться' : '👻 Режим духа · WASD — полёт · Space/C — вверх/вниз · Shift — быстрее · G — вернуться в тело');
+    else if (!alive || out) hud.hint(out ? (T ? '👻 — режим духа: свободный полёт по карте' : 'G — режим духа: свободный полёт по карте') : '');
+    else if (S.mounted) hud.hint(T ? 'Свайп — наводка · держи ОГОНЬ — заряд, отпусти — выстрел · 🔭 — прицел · ⬇ — слезть' : 'Мышь — наводка · ЛКМ удерживать — заряд · ПКМ — прицел · E — слезть');
+    else if (me?.canMount()) hud.hint(T ? '🎯 — сесть за пушку' : 'E — сесть за пушку');
+    else if (!T && document.pointerLockElement !== canvas) hud.hint('Кликни по экрану, чтобы управлять');
     else hud.hint('');
   }
 
+  touch.setMode({
+    visible: (S.phase === 'playing' || S.phase === 'over') && pauseEl.classList.contains('hidden'),
+    mounted: S.mounted,
+    canMount: !!me?.canMount(),
+    ghost: S.ghost,
+    alive: alive && !out,
+  });
   updatePreview();
   updateCamera(dt, alive && !out);
 }
 
 function updatePreview() {
-  if (!S.mounted || S.phase !== 'playing') {
+  if (!S.mounted || S.phase !== 'playing' || S.ghost) {
     previewLine.visible = false;
     return;
   }
@@ -623,7 +766,31 @@ function updateCamera(dt, alive) {
   const me = S.me;
   const out = S.myState?.o;
   let fov = 65;
-  if (out || S.phase === 'over') {
+  if (S.ghost) {
+    // свободный полёт: направление взгляда из yaw/pitch, движение — WASD + Space/C
+    const cp = Math.cos(S.ghostPitch);
+    const fwd = tmpV.set(-Math.sin(S.ghostYaw) * cp, Math.sin(S.ghostPitch), -Math.cos(S.ghostYaw) * cp);
+    const rx = Math.cos(S.ghostYaw), rz = -Math.sin(S.ghostYaw);
+    const sp = (keys.ShiftLeft || keys.ShiftRight ? 90 : 30) * dt;
+    const g = S.ghostPos;
+    if (keys.KeyW || keys.ArrowUp) g.addScaledVector(fwd, sp);
+    if (keys.KeyS || keys.ArrowDown) g.addScaledVector(fwd, -sp);
+    if (keys.KeyD || keys.ArrowRight) { g.x += rx * sp; g.z += rz * sp; }
+    if (keys.KeyA || keys.ArrowLeft) { g.x -= rx * sp; g.z -= rz * sp; }
+    if (touch.move.x || touch.move.y) {
+      g.addScaledVector(fwd, touch.move.y * sp);
+      g.x += rx * sp * touch.move.x;
+      g.z += rz * sp * touch.move.x;
+    }
+    if (keys.Space) g.y += sp;
+    if (keys.KeyC || keys.ControlLeft) g.y -= sp;
+    g.x = THREE.MathUtils.clamp(g.x, -900, 900);
+    g.z = THREE.MathUtils.clamp(g.z, -900, 900);
+    g.y = THREE.MathUtils.clamp(g.y, Math.max(heightAt(g.x, g.z), 0) + 1, 450);
+    camera.position.copy(g);
+    camera.rotation.order = 'YXZ';
+    camera.rotation.set(S.ghostPitch, S.ghostYaw, 0);
+  } else if (out || S.phase === 'over') {
     // наблюдатель — облёт карты
     const a = elapsed * 0.08;
     tmpV.set(Math.sin(a) * 420, 220, Math.cos(a) * 420);
@@ -655,7 +822,7 @@ function updateCamera(dt, alive) {
     camera.fov += (fov - camera.fov) * (1 - Math.exp(-12 * dt));
     camera.updateProjectionMatrix();
   }
-  if (fx.shake > 0) {
+  if (fx.shake > 0 && !S.ghost) {
     const s = fx.shake * 0.5;
     camera.position.x += (Math.random() - 0.5) * s;
     camera.position.y += (Math.random() - 0.5) * s;

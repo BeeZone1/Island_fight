@@ -8,7 +8,7 @@ const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&
 export class Hud {
   constructor() {
     this.el = {};
-    for (const id of ['hud', 'menu', 'scoreboard', 'killfeed', 'center-msg', 'warning', 'hint', 'lives', 'hp-fill', 'hp-text', 'weapon-box', 'weapon-name', 'weapon-sub', 'reload-fill', 'reload-text', 'power-box', 'power-fill', 'damage-vignette', 'help', 'join-form', 'lobby', 'slots', 'lobby-status', 'room-code', 'add-bot', 'rematch-btn', 'results', 'join-error', 'name', 'room', 'join-btn', 'copy-link']) this.el[id] = $(id);
+    for (const id of ['hud', 'menu', 'scoreboard', 'killfeed', 'center-msg', 'hint', 'lives', 'hp-fill', 'hp-text', 'weapon-box', 'weapon-name', 'weapon-sub', 'reload-fill', 'reload-text', 'power-box', 'power-fill', 'damage-vignette', 'help', 'join-form', 'lobby', 'slots', 'lobby-status', 'room-code', 'add-bot', 'rematch-btn', 'results', 'join-error', 'name', 'room', 'join-btn', 'copy-link']) this.el[id] = $(id);
     this.names = ['', '', ''];
     this.vignette = 0;
     this.lastSb = '';
@@ -47,19 +47,23 @@ export class Hud {
       slots.appendChild(d);
     });
     const free = m.slots.filter((s) => !s).length;
+    const count = m.slots.length - free;
     const st = this.el['lobby-status'];
     if (m.phase === 'countdown') st.textContent = `Старт через ${m.countdown}…`;
-    else if (m.phase === 'over') st.textContent = free ? `Ждём игроков: свободно мест — ${free}` : 'Нажмите «Реванш», когда будете готовы';
-    else st.textContent = free ? `Нужно ещё ${free} — позовите друзей по коду комнаты или добавьте ботов` : '';
+    else if (m.phase === 'over') st.textContent = count >= 2 ? 'Нажмите «Реванш», когда будете готовы' : 'Для реванша нужно хотя бы 2 игрока';
+    else if (count < 2) st.textContent = 'Нужен ещё хотя бы 1 игрок — позовите друга по коду комнаты или добавьте бота';
+    else st.textContent = free ? 'Можно начинать вдвоём (третий остров будет пустым) или подождать третьего — при 3 игроках бой начнётся сам' : '';
     this.el['add-bot'].classList.toggle('hidden', !free || m.phase === 'countdown');
-    this.el['rematch-btn'].classList.toggle('hidden', m.phase !== 'over' || !!free);
+    // «Начать бой» — когда собралось 2 игрока (при 3 старт автоматический)
+    $('start-btn').classList.toggle('hidden', m.phase !== 'lobby' || count < 2 || !free);
+    this.el['rematch-btn'].classList.toggle('hidden', m.phase !== 'over' || count < 2);
   }
 
   renderResults(m, mySlot) {
     const r = this.el.results;
     r.classList.remove('hidden');
     const w = m.winner;
-    const title = w == null ? 'Ничья!' : w === mySlot ? '🏆 Победа!' : `Победил ${esc(m.stats[w].name)}`;
+    const title = w == null ? 'Ничья!' : w === mySlot ? '🏆 Победа!' : `Победил ${esc(m.stats.find((s) => s.s === w)?.name ?? '')}`;
     const rows = m.stats
       .map((s) => `<tr><td><span style="color:${TEAM_CSS[s.s]}">●</span> ${esc(s.name)}${s.s === w ? ' 🏆' : ''}</td><td>${s.kills}</td><td>${s.deaths}</td><td>${s.hits}/${s.shots}</td><td>${s.damage}</td></tr>`)
       .join('');
@@ -73,6 +77,7 @@ export class Hud {
   // ---------- игра ----------
   scoreboard(players, mySlot) {
     const html = players
+      .filter((p) => !p.e) // пустой остров при игре вдвоём
       .map((p) => {
         const hpw = Math.max(0, (p.hp / PLAYER.hp) * 100);
         const lives = '♥'.repeat(Math.max(0, p.l)) || '✖';
@@ -115,10 +120,6 @@ export class Hud {
 
   center(html) {
     if (this.el['center-msg'].innerHTML !== html) this.el['center-msg'].innerHTML = html;
-  }
-
-  warning(on) {
-    this.el.warning.classList.toggle('hidden', !on);
   }
 
   feed(html) {

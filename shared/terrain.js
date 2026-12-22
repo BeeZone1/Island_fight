@@ -48,8 +48,9 @@ export const GRID_N = 300;
 export const GRID_W = GRID_N + 1;
 export const GRID_SIZE = ISLAND_RADIUS * 2.5;
 export const GRID_CELL = GRID_SIZE / GRID_N;
-export const PROTECT_R = 20; // вокруг пушки земля неразрушаема
-const PROTECT_FADE = 6;
+// вокруг пушки земля неразрушаема: основание 5.5 м, место стрелка — 7 м, сесть можно с 9.5 м
+export const PROTECT_R = 9.5;
+const PROTECT_FADE = 2;
 
 export function createCraterField() {
   return ISLANDS.map(() => new Float32Array(GRID_W * GRID_W));
@@ -277,7 +278,9 @@ export function solveAim(island, target, kind = 'normal', preferHigh = false) {
   const w = WEAPONS[kind];
   const g = shellGravity(kind);
   const yaw = Math.atan2(target.x - I.x, target.z - I.z);
-  const pitches = preferHigh ? [55, 62, 48, 68, 40, 32, 25, 18] : [42, 35, 50, 28, 58, 20, 65, 12];
+  const minDeg = (CANNON.pitchMin * 180) / Math.PI;
+  const maxDeg = (CANNON.pitchMax * 180) / Math.PI;
+  const pitches = (preferHigh ? [55, 62, 48, 68, 40, 32, 72] : [42, 35, 50, 31, 58, 65, 72]).filter((d) => d >= minDeg && d <= maxDeg);
   for (const deg of pitches) {
     const th = (deg * Math.PI) / 180;
     const m = muzzlePos(island, yaw, th);

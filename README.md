@@ -15,21 +15,30 @@ Open http://localhost:3000, enter a name and press "Играть" (Play). The se
 
 | On foot | At the cannon |
 |---|---|
-| WASD: run, Shift: sprint, Space: jump | Mouse or WASD: aim |
+| WASD: run, Shift: sprint, Space: jump | Mouse or WASD: aim (sensitivity in the Esc menu) |
 | Mouse: camera | Hold LMB: charge (power goes up and down), release: fire |
 | E: get on the cannon (in the centre of the island) | RMB: scope, E: get off |
 
+G: ghost mode (fly freely around the map, your body stays where it is) · M: mute music · Esc: menu · Tab: help.
+
+## Playing on a phone (iPhone and Android)
+
+Phones play in the same rooms as PCs. Landscape only (in portrait the game asks you to rotate).
+- Left side of the screen: joystick (push it to the edge to sprint). Right side: swipe to turn the camera, or to aim when at the cannon.
+- Buttons: ⤒ jump · 🎯 get on the cannon / ⬇ get off · hold ОГОНЬ (fire) to charge, release to shoot · 🔭 scope · 👻 ghost mode (⤒/⤓ up and down) · 🎵 music · ☰ menu.
+- Graphics are set automatically (low on phones, medium on tablets) and can be changed in the main menu.
+- For full screen, choose "Add to Home Screen" in the browser menu. On iPhone this is the only way to hide the address bar.
+- Touch mode can be forced with `?touch=1` in the address (or turned off with `?touch=0`).
+
 ## Rules
 
+- 2 or 3 players per room. With 2, press "Начать бой" (Start battle) and the third island stays empty; with 3, the battle starts on its own.
+- The cannon fires only in an arc: the barrel can't go below 30°, so no direct fire.
+- Day and night alternate every minute (shared by all players in the match). At night there are stars, a moon and dim light.
 - 100 HP and 3 lives each. Respawn after 4 s with brief invulnerability. The last player alive wins.
-- An explosion damages players within its radius; damage falls off with distance and knocks you back. Lead your target: a shell flies for 3–6 s.
-- About 1.6 s before an enemy shell lands, a **red circle** appears at the landing spot, plus a whistle and a "БЕГИ!" (run!) warning.
-- Deep water costs 25 HP and returns you to the island.
-- Every 12–20 s a crate appears on each island (3 shots / 30 s):
-  - **Кассетная бомба** (cluster bomb): splits into 7 bomblets in the air
-  - **Самонаводящаяся ракета** (homing missile): steers toward the nearest enemy and stops steering near the end of its flight, so it can still be dodged
-  - **Мега-бомба** (mega bomb): 20 m radius, slow
-  - **Тройной залп** (triple shot): a fan of 3 cannonballs
+- An explosion damages players within its radius; damage falls off with distance. Lead your target: there is no landing indicator, so watch the shells (the mini-map shows them too).
+- Explosions dig large holes, and holes below sea level fill with water. Only about 9 m around the cannon is indestructible. Deep water costs 25 HP and returns you to land.
+- Crates hold 9 kinds of upgrades: cluster bomb, homing missile, mega bomb, triple shot, rapid fire, sniper shell, bouncer, napalm, digger.
 
 ## Structure
 
@@ -48,6 +57,10 @@ The game uses models from free packs under the **CC0** licence (public domain):
 Only the models the game needs (about 13 MB, ~3–4 MB after gzip) live in `client/models/`. The full packs go in `assets/`, which is not committed. To rebuild `client/models/` from them, run `tools/build-assets.sh` (macOS, uses `sips` to shrink textures to 512 px).
 
 The character is chosen in the menu or lobby: Captain Barbarossa, Anne, Henry, Mako, Sharky, Skeleton.
+
+## Music
+
+Background music is the "Pirate Music Pack" (licensed for use in the game). Tracks play in random order with crossfades. The finished mp3s are in `client/music/` (~15 MB, committed). The raw archives (`Music/`, 1.4 GB) are not committed; `tools/build-music.sh` rebuilds the mp3s from them (needs bsdtar and ffmpeg). The cannon shot sound is `client/sounds/kurlik.mp3`.
 
 ## Tests
 

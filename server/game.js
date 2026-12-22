@@ -6,7 +6,7 @@ import { BotBrain } from './bot.js';
 const r2 = (v) => Math.round(v * 100) / 100;
 
 export class Game {
-  /** @param {{name:string,isBot:boolean}[]} slots длины 3 */
+  /** @param {({name:string,isBot:boolean}|null)[]} slots длины 3; null — пустой остров (игра вдвоём) */
   constructor(slots) {
     this.time = 0;
     this.shells = [];
@@ -16,22 +16,25 @@ export class Game {
     this.over = false;
     this.winner = null;
     this.nextPickupAt = PICKUP.firstAt;
+    this.burns = []; // горящие зоны напалма
     // своё поле воронок у каждого матча; активируется перед любой работой с рельефом
     this.craters = createCraterField();
     this.use();
     this.players = slots.map((s, i) => {
       const sp = randomLandPoint(i, Math.random, 0.12, 0.4);
+      const empty = !s;
       return {
         slot: i,
-        name: s.name,
-        isBot: s.isBot,
+        empty, // пустой остров: игрока нет, сразу «выбыл» — все циклы его пропускают
+        name: s?.name ?? '',
+        isBot: !!s?.isBot,
         connected: true,
         x: sp.x, y: sp.y, z: sp.z, ry: 0, anim: 0,
         vx: 0, vz: 0,
-        hp: PLAYER.hp,
-        lives: PLAYER.lives,
-        dead: false,
-        out: false,
+        hp: empty ? 0 : PLAYER.hp,
+        lives: empty ? 0 : PLAYER.lives,
+        dead: empty,
+        out: empty,
         respawnAt: 0,
         invulnUntil: 0,
         mounted: false,
@@ -190,6 +193,7 @@ export class Game {
 
     const sub = 2;
     for (let k = 0; k < sub; k++) this.stepShells(dt / sub);
+    this.updateBurns(dt);
     this.updatePickups();
     this.checkOver();
   }
@@ -222,8 +226,21 @@ export class Game {
           break;
         }
       }
+      // столкновения с пушкой намеренно нет: ядра пролетают сквозь неё, укрыться за ней нельзя
       const h = heightAt(s.x, s.z);
       const ground = Math.max(h, 0);
+      if (!direct && s.y <= ground && h >= 0 && (s.bounces ?? 0) < (WEAPONS[s.kind].bounces ?? 0)) {
+        // попрыгунчик: отражаемся от земли с потерей скорости
+        s.bounces = (s.bounces ?? 0) + 1;
+        s.y = ground + 0.05;
+        // короткие прыжки: ~45 м после первого касания, ~8 м после второго — мяч остаётся на острове
+        s.vy = Math.abs(s.vy) * 0.35;
+        s.vx *= 0.5;
+        s.vz *= 0.5;
+        this.events.push({ e: 'bounce', x: r2(s.x), y: r2(ground), z: r2(s.z) });
+        alive.push(s);
+        continue;
+      }
       if (direct || s.y <= ground) {
         this.explode(s, s.x, Math.max(s.y, ground), s.z, !direct && h < 0);
         continue;
@@ -284,6 +301,11 @@ export class Game {
     const cx = r2(x), cz = r2(z);
     this.events.push({ e: 'boom', x: cx, y: r2(y), z: cz, k: s.kind, w: water ? 1 : 0, o: s.owner });
     if (digCrater(cx, cz, s.kind)) this.settlePickups(cx, cz, (w.crater?.r ?? 0) + 1);
+    if (w.burn && !water) {
+      const by = Math.max(heightAt(cx, cz), 0);
+      this.burns.push({ x: cx, y: by, z: cz, r: w.burn.r, dps: w.burn.dps, until: this.time + w.burn.t, owner: s.owner, kind: s.kind });
+      this.events.push({ e: 'burn', x: cx, y: r2(by), z: cz, r: w.burn.r, t: w.burn.t });
+    }
     const owner = this.players[s.owner];
     for (const p of this.players) {
       if (p.dead || p.out) continue;
@@ -306,6 +328,25 @@ export class Game {
         owner.stats.damage += Math.min(dmg, p.hp);
       }
       this.damage(p, dmg, s.owner, s.kind);
+    }
+  }
+
+  /** Горящие зоны напалма: урон в секунду всем живым внутри (дробный урон копится). */
+  updateBurns(dt) {
+    this.burns = this.burns.filter((b) => this.time < b.until);
+    for (const b of this.burns) {
+      for (const p of this.players) {
+        if (p.dead || p.out || this.time < p.invulnUntil) continue;
+        if (Math.hypot(p.x - b.x, p.z - b.z) > b.r || Math.abs(p.y - b.y) > 4) continue;
+        p.burnAcc = (p.burnAcc ?? 0) + b.dps * dt;
+        if (p.burnAcc < 1) continue;
+        const dmg = Math.floor(p.burnAcc);
+        p.burnAcc -= dmg;
+        const owner = this.players[b.owner];
+        if (owner && owner.slot !== p.slot) owner.stats.damage += Math.min(dmg, p.hp);
+        this.events.push({ e: 'hit', s: p.slot, d: dmg, by: b.owner, kx: 0, ky: 0, kz: 0, burn: 1 });
+        this.damage(p, dmg, b.owner, b.kind);
+      }
     }
   }
 
@@ -366,7 +407,7 @@ export class Game {
       for (const p of this.players) {
         if (p.dead || p.out) continue;
         if (Math.hypot(p.x - c.x, p.z - c.z) < PICKUP.radius && Math.abs(p.y - c.y) < 3.5) {
-          p.weapon = { type: c.kind, shots: PICKUP.shots, until: this.time + PICKUP.duration };
+          p.weapon = { type: c.kind, shots: WEAPONS[c.kind].shots ?? PICKUP.shots, until: this.time + PICKUP.duration };
           this.events.push({ e: 'pickup', s: p.slot, k: c.kind });
           return false;
         }
@@ -399,6 +440,7 @@ export class Game {
       t: r2(this.time),
       players: this.players.map((p) => ({
         s: p.slot,
+        e: p.empty ? 1 : 0,
         x: r2(p.x), y: r2(p.y), z: r2(p.z), ry: r2(p.ry), a: p.anim,
         hp: p.hp, l: p.lives, d: p.dead ? 1 : 0, o: p.out ? 1 : 0, m: p.mounted ? 1 : 0,
         yw: r2(p.yaw), p: r2(p.pitch),
@@ -421,7 +463,7 @@ export class Game {
     return {
       type: 'over',
       winner: this.winner,
-      stats: this.players.map((p) => ({ s: p.slot, name: p.name, isBot: p.isBot, lives: p.lives, ...p.stats })),
+      stats: this.players.filter((p) => !p.empty).map((p) => ({ s: p.slot, name: p.name, isBot: p.isBot, lives: p.lives, ...p.stats })),
     };
   }
 }

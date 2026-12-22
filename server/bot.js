@@ -13,8 +13,9 @@ export class BotBrain {
     this.aim = null;
     this.victim = null;
     this.skill = 0.75 + Math.random() * 0.2;
-    this.reaction = 1.5 + Math.random() * 0.5; // за сколько секунд до падения бот реагирует
-    this.dodgeChance = 0.6 + Math.random() * 0.15;
+    // люди больше не видят точку падения, поэтому боты уворачиваются реже и позже
+    this.reaction = 0.9 + Math.random() * 0.4; // за сколько секунд до падения бот реагирует
+    this.dodgeChance = 0.3 + Math.random() * 0.1;
   }
 
   update(dt) {

@@ -1,4 +1,4 @@
-// Визуальные эффекты: частицы, взрывы, всплески, воронки, маркеры падения, снаряды, ящики.
+// Визуальные эффекты: частицы, взрывы, всплески, горящие зоны напалма, снаряды, ящики.
 import * as THREE from 'three';
 import { DecalGeometry } from 'three/addons/geometries/DecalGeometry.js';
 import { WEAPONS, PICKUP_COLORS, TEAM_COLORS } from '/shared/config.js';
@@ -20,6 +20,7 @@ const softTex = (() => {
 class Particles {
   constructor(scene, max, additive) {
     this.max = max;
+    this.keep = 1;
     this.n = 0;
     this.p = [];
     const geo = new THREE.BufferGeometry();
@@ -47,6 +48,7 @@ class Particles {
   }
 
   emit(o) {
+    if (this.keep < 1 && Math.random() > this.keep) return; // слабая графика — меньше частиц
     if (this.p.length >= this.max) this.p.shift();
     this.p.push({ x: o.x, y: o.y, z: o.z, vx: o.vx || 0, vy: o.vy || 0, vz: o.vz || 0, life: o.life, age: 0, s0: o.size, s1: o.size1 ?? o.size, c: o.color, a: o.alpha ?? 1, g: o.gravity ?? 0, drag: o.drag ?? 0 });
   }
@@ -90,12 +92,13 @@ const SMOKE = [C(0x55524e), C(0x6a6662), C(0x7d7872)];
 const WATER = C(0xe6f4ff);
 
 export class Effects {
-  constructor(scene, islandMeshes, A = null) {
+  constructor(scene, islandMeshes, A = null, particleScale = 1) {
     this.scene = scene;
     this.A = A;
     this.islandMeshes = islandMeshes;
     this.fire = new Particles(scene, 2500, true);
     this.smoke = new Particles(scene, 2500, false);
+    this.fire.keep = this.smoke.keep = particleScale;
     this.shake = 0;
     this.time = 0;
 
@@ -121,7 +124,7 @@ export class Effects {
     this.decalMat = new THREE.MeshStandardMaterial({ map: new THREE.CanvasTexture(sc), transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, roughness: 1 });
 
     this.shellMeshes = new Map();
-    this.markers = new Map();
+    this.burns = []; // горящие зоны напалма { x, y, z, r, until }
     this.crates = new Map();
     this.shellGeo = new THREE.SphereGeometry(1, 16, 12);
     this.rocketGeo = (() => {
@@ -203,13 +206,36 @@ export class Effects {
     }
   }
 
-  pop(x, y, z) {
-    for (let i = 0; i < 25; i++) {
+  pop(x, y, z, k = 1) {
+    for (let i = 0; i < 25 * k; i++) {
       const a = Math.random() * Math.PI * 2;
-      const sp = 4 + Math.random() * 8;
-      this.fire.emit({ x, y, z, vx: Math.cos(a) * sp, vy: (Math.random() - 0.5) * 8, vz: Math.sin(a) * sp, life: 0.4, size: 2.5, size1: 4, color: FIRE[i % 3], drag: 2 });
+      const sp = (4 + Math.random() * 8) * k;
+      this.fire.emit({ x, y, z, vx: Math.cos(a) * sp, vy: (Math.random() - 0.5) * 8, vz: Math.sin(a) * sp, life: 0.4, size: 2.5 * k, size1: 4 * k, color: FIRE[i % 3], drag: 2 });
     }
-    this.flash(x, y, z, 300, 0xffcc66);
+    this.flash(x, y, z, 300 * k, 0xffcc66);
+  }
+
+  /** Горящая зона напалма: пламя и дым на t секунд в круге радиуса r. */
+  burnZone(x, y, z, r, t) {
+    this.burns.push({ x, y, z, r, until: this.time + t });
+  }
+
+  updateBurns(dt) {
+    this.burns = this.burns.filter((b) => this.time < b.until);
+    for (const b of this.burns) {
+      const left = b.until - this.time;
+      const n = Math.ceil(b.r * b.r * 0.25 * dt * 10 * Math.min(1, left)); // гаснет в последнюю секунду
+      for (let i = 0; i < n; i++) {
+        const a = Math.random() * Math.PI * 2;
+        const rr = Math.sqrt(Math.random()) * b.r;
+        const px = b.x + Math.cos(a) * rr;
+        const pz = b.z + Math.sin(a) * rr;
+        const py = Math.max(heightAt(px, pz), 0) + 0.2;
+        this.fire.emit({ x: px, y: py, z: pz, vx: 0, vy: 2 + Math.random() * 3, vz: 0, life: 0.5 + Math.random() * 0.5, size: 1.6, size1: 0.4, color: FIRE[i % 3] });
+        if (i % 4 === 0) this.smoke.emit({ x: px, y: py + 1, z: pz, vy: 3, life: 2, size: 2, size1: 5, color: SMOKE[i % 3], alpha: 0.35 });
+      }
+      if (Math.random() < dt * 4) this.flash(b.x, b.y, b.z, 120, 0xff7722);
+    }
   }
 
   muzzle(pos, dir) {
@@ -268,50 +294,16 @@ export class Effects {
       if (s.k === 'homing') m.lookAt(s.rx + s.vx, s.ry + s.vy, s.rz + s.vz);
       // след
       if (Math.random() < 0.9) {
-        const hot = s.k === 'homing' || s.k === 'mega';
+        const hot = s.k === 'homing' || s.k === 'mega' || s.k === 'napalm';
         this.smoke.emit({ x: s.rx, y: s.ry, z: s.rz, vx: 0, vy: 0.5, vz: 0, life: hot ? 1.6 : 0.9, size: hot ? 1.8 : 1.0, size1: hot ? 4 : 2.4, color: C(0xdddddd), alpha: 0.5 });
         if (hot) this.fire.emit({ x: s.rx, y: s.ry, z: s.rz, life: 0.25, size: 2.2, size1: 0.5, color: FIRE[1] });
-      }
-      // маркер падения за ~1.6 с
-      const show = s.pt < 1.6;
-      let mk = this.markers.get(s.id);
-      if (show) {
-        if (!mk) {
-          const enemy = s.o !== mySlot;
-          const color = enemy ? 0xff2020 : TEAM_COLORS[s.o];
-          mk = new THREE.Group();
-          const ring = new THREE.Mesh(this.markerGeo, new THREE.MeshBasicMaterial({ color, transparent: true, depthTest: false, depthWrite: false }));
-          const fill = new THREE.Mesh(this.markerFill, new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.18, depthTest: false, depthWrite: false }));
-          ring.renderOrder = fill.renderOrder = 8;
-          mk.add(ring, fill);
-          mk.userData = { ring, fill };
-          this.scene.add(mk);
-          this.markers.set(s.id, mk);
-        }
-        const R = (WEAPONS[s.k] ?? WEAPONS.normal).radius;
-        mk.scale.setScalar(R);
-        mk.position.set(s.px, Math.max(heightAt(s.px, s.pz), 0) + 0.25, s.pz);
-        const blink = 0.5 + 0.5 * Math.sin(now * (8 + (1.6 - s.pt) * 14));
-        mk.userData.ring.material.opacity = 0.55 + 0.45 * blink;
-        mk.userData.fill.material.opacity = 0.1 + 0.15 * blink;
-      } else if (mk) {
-        this.removeMarker(s.id);
       }
     }
     for (const [id, m] of this.shellMeshes) {
       if (!seen.has(id)) {
         this.scene.remove(m);
         this.shellMeshes.delete(id);
-        this.removeMarker(id);
       }
-    }
-  }
-
-  removeMarker(id) {
-    const mk = this.markers.get(id);
-    if (mk) {
-      this.scene.remove(mk);
-      this.markers.delete(id);
     }
   }
 
@@ -328,15 +320,17 @@ export class Effects {
     }
     if (this.A) {
       // ядро или бомба из Pirate Kit, подогнанные под размер снаряда
-      const src = kind === 'mega' || kind === 'cluster' ? this.A.bomb : this.A.ball;
+      const bomb = kind === 'mega' || kind === 'cluster' || kind === 'napalm' || kind === 'drill';
+      const src = bomb ? this.A.bomb : this.A.ball;
       const g = src.scene.clone();
       g.scale.setScalar((2 * w.size) / Math.max(src.size.x, src.size.z));
-      if (kind === 'mega' || kind === 'cluster') {
-        // подсветка, чтобы особые снаряды было видно издалека
+      // подсветка цветом оружия, чтобы особые снаряды было видно издалека
+      const glow = { mega: 0x881010, cluster: 0x884400, napalm: 0xaa4400, drill: 0x553311, sniper: 0x007788, bouncer: 0x880044, rapid: 0x335511 }[kind];
+      if (glow) {
         g.traverse((o) => {
           if (o.isMesh) {
             o.material = o.material.clone();
-            o.material.emissive = new THREE.Color(kind === 'mega' ? 0x881010 : 0x884400);
+            o.material.emissive = new THREE.Color(glow);
           }
         });
       }
@@ -405,9 +399,9 @@ export class Effects {
     for (const id of [...this.shellMeshes.keys()]) {
       this.scene.remove(this.shellMeshes.get(id));
       this.shellMeshes.delete(id);
-      this.removeMarker(id);
     }
     this.syncCrates([], 0);
+    this.burns = [];
     for (const d of this.decals) {
       this.scene.remove(d);
       d.geometry.dispose();
@@ -417,6 +411,7 @@ export class Effects {
 
   update(dt) {
     this.time += dt;
+    this.updateBurns(dt);
     this.fire.update(dt);
     this.smoke.update(dt);
     this.shake = Math.max(0, this.shake - dt * 2.2);

@@ -229,10 +229,17 @@ export class LocalPlayer {
     if (input.b) { wx -= fx; wz -= fz; }
     if (input.r) { wx += rx; wz += rz; }
     if (input.l) { wx -= rx; wz -= rz; }
+    // аналоговый джойстик (телефон): ax — вправо, ay — вперёд, длина 0..1 = доля скорости
+    let mag = 1;
+    if (input.ax || input.ay) {
+      wx += fx * input.ay + rx * input.ax;
+      wz += fz * input.ay + rz * input.ax;
+      if (!(input.f || input.b || input.l || input.r)) mag = Math.min(1, Math.hypot(input.ax, input.ay));
+    }
     const wl = Math.hypot(wx, wz);
     const ground = heightAt(this.pos.x, this.pos.z);
     const inWater = ground < -0.3;
-    let speed = input.sprint ? PLAYER.sprint : PLAYER.speed;
+    let speed = (input.sprint ? PLAYER.sprint : PLAYER.speed) * mag;
     if (inWater) speed *= 0.5;
     const tx = wl ? (wx / wl) * speed : 0;
     const tz = wl ? (wz / wl) * speed : 0;
